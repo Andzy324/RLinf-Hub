@@ -1,0 +1,13 @@
+SO101PickCube fresh Hub PPO run on one NVIDIA B200
+RLinf 0.3.0, Ray 2.60.1, Playground 1.1.0, RSL-RL 5.4.2, MuJoCo Warp 4.0.1
+16 worlds, seed 0, 24 steps/world/update, 5 updates
+
+update  transitions  value_loss  surrogate_loss  reaching   success
+     1          384      0.0083         -0.0180    0.0590   0.0000
+     2          768      0.0027         -0.0529    0.0307   0.0000
+     3         1152      0.0022         -0.0437    0.0477   0.0000
+     4         1536      0.0014         -0.0470    0.0420   0.0000
+     5         1920      0.0017         -0.0422    0.0364   0.0000
+
+Saved model_0.pt and model_4.pt.
+Reaching and success are runner reward-term scalars. This is a training smoke run.

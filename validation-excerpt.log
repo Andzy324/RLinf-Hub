@@ -1,0 +1,8 @@
+SO101PickCube | Hub acceptance on RLinf 0.3.0
+CPU suite: 27 passed, 1 GPU test skipped
+GPU acceptance: 1 passed on one B200
+Fixed-action replay: 16,016 transitions, 16 timeout resets
+Mixed-timeout assertion: 8 worlds reset, 8 continued
+Native reload: actor, critic, optimizer, iteration and simulator step matched
+Resumed PPO: 384 new transitions, global_step 24 -> 48, Adam step 32 -> 64
+Fresh PPO: 5 updates, 1,920 transitions, model_4.pt, global_step 120, Adam step 160
