@@ -73,7 +73,7 @@ def test_remote_rollout_matches_native():
     not os.environ.get("SO101_NATIVE_CHECKPOINT"),
     reason="set SO101_NATIVE_CHECKPOINT to run the single-GPU acceptance test",
 )
-def test_gpu_rollout_and_native_checkpoint():
+def test_gpu_rollout_and_native_checkpoint(monkeypatch):
     from dm_env import StepType
     from mujoco_playground._src.xpu import resolve_device
     from mujoco_playground.rl.rsl_rl.train import OnPolicyRunnerTB
@@ -123,8 +123,15 @@ def test_gpu_rollout_and_native_checkpoint():
         lengths[timeout_mask.to(device)] = native.max_episode_length - 1
         native.episode_length_buf = lengths
         remote.episode_length_buf = lengths
-        actions = torch.zeros((num_envs, remote.num_actions))
-        obs, rewards, dones, infos = native.step(actions.to(device))
+        worker_step = worker.step
+
+        def check_cpu_actions(actions):
+            assert actions.device.type == "cpu"
+            return worker_step(actions)
+
+        monkeypatch.setattr(worker, "step", check_cpu_actions)
+        actions = torch.zeros((num_envs, remote.num_actions), device=device)
+        obs, rewards, dones, infos = native.step(actions)
         got_obs, got_rewards, got_dones, got_infos = remote.step(actions)
         torch.testing.assert_close(got_dones, dones.cpu(), rtol=0, atol=0)
         torch.testing.assert_close(got_dones.bool(), timeout_mask)

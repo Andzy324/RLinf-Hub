@@ -153,7 +153,7 @@ class RemoteVecEnv(VecEnv):
 
     def step(self, actions):
         """Run a vectorized simulator step in the RLinf worker."""
-        [transition] = self.worker.step(actions).wait()
+        [transition] = self.worker.step(actions.cpu()).wait()
         return transition
 
 

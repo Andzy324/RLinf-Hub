@@ -6,15 +6,16 @@ Run state-based PPO for `SO101PickCube` from [MuJoCo Playground](https://github.
 
 ## Install
 
-Install the dependencies from the Hub root with Python 3.12 or 3.13. The first run with an empty asset cache needs Git and access to GitHub. Playground fetches [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie) from GitHub on the first run. Playground 1.1.0 pins the assets at `370c43965323c0944b433b202aac5058b5f907a9`.
+Install the dependencies from the Hub root with Python 3.12 or 3.13. The first run with an empty asset cache needs Git and access to GitHub. Playground fetches [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie) from GitHub on the first run. `MUJOCO_GL` defaults to EGL for headless rendering. Set it to `osmesa` if EGL is unavailable and OSMesa is installed. Playground 1.1.0 pins the assets at `370c43965323c0944b433b202aac5058b5f907a9`.
 
 ```bash
 python -m pip install rlinf==0.3.0
 python -m pip install -r envs/mujoco_playground/requirements.txt
 export MUJOCO_PLAYGROUND_LOCAL_DIR="$PWD/.playground-assets"
 mkdir -p "$MUJOCO_PLAYGROUND_LOCAL_DIR"
-export RAY_ADDRESS=local RAY_TMPDIR=/tmp OMP_NUM_THREADS=1 MUJOCO_GL=egl
-export PYTHONPATH="$PWD/envs/mujoco_playground"
+export RAY_ADDRESS=local RAY_TMPDIR=/tmp OMP_NUM_THREADS=1
+export MUJOCO_GL="${MUJOCO_GL:-egl}"
+export PYTHONPATH="$PWD/envs/mujoco_playground${PYTHONPATH:+:$PYTHONPATH}"
 ```
 
 ## Run
@@ -29,28 +30,30 @@ Look for `model_0.pt` and TensorBoard logs under `outputs/so101-pickcube`.
 
 ## Worker contract
 
-Each step accepts an action batch with shape `[num_envs, 6]`. The worker passes actions to Playground's native VecEnv wrapper and returns CPU tensors over Ray. Observations contain `policy` and `critic` with shape `[num_envs, 24]`. Rewards and done flags have one value per world. The native wrapper resets finished worlds before returning their next observations and retains their timeout flags for PPO.
+Each step accepts an action batch with shape `[num_envs, 6]`. The worker passes actions to Playground's native VecEnv wrapper. Actions and results travel over Ray as CPU tensors. Observations contain `policy` and `critic` with shape `[num_envs, 24]`. Rewards and done flags have one value per world. The native wrapper resets finished worlds before returning their next observations and retains their timeout flags for PPO.
 
 ## Verification
 
-In the same shell, run the native versus worker rollout check until both CPU worlds have reset. The test compares observations, rewards, done flags, and timeouts for the same actions.
+In the same shell, run the native versus worker rollout check across two CPU worlds until both have reset. The test compares observations, rewards, done flags, and timeouts for the same actions.
 
 ```bash
 python -m pip install pytest
 CUDA_VISIBLE_DEVICES="" SO101_NATIVE_CHECKPOINT="" python -m pytest -q envs/mujoco_playground/tests
 ```
 
-Expect the CPU rollout test to pass and the opt-in GPU test to be skipped.
+Expect the CPU rollout test to pass. Leave `SO101_NATIVE_CHECKPOINT` empty to skip the opt-in GPU test.
 
 ### Single-GPU verification
 
-Use a CUDA-enabled PyTorch install. Keep the environment exports from Install and install `pytest` as shown under Verification. Expose one NVIDIA GPU to PyTorch and set the matching RLinf hardware rank. The example assumes GPU 0 is assigned to the job. On shared hosts, use the assigned GPU selector and its matching RLinf hardware rank.
+Use a CUDA-enabled PyTorch install. Keep the environment exports from Install and install `pytest` as shown under Verification. Set `CUDA_VISIBLE_DEVICES` to the full UUID of one assigned GPU. If you have its physical index, use `nvidia-smi -L` to find the UUID. The commands keep the supplied UUID and default to physical GPU 0. RLinf uses the physical host index, so a job assigned physical GPU 3 uses `SO101_WORKER_GPU_RANK=3` even though PyTorch sees it as `cuda:0`.
 
-Train with the native runner, resume the checkpoint in Hub for one PPO update, then run the GPU rollout test. Use a checkpoint you created or obtained from a trusted source.
+Train with the native runner, resume the checkpoint in Hub for one PPO update, then run the GPU rollout test. The GPU test reads the checkpoint path from `SO101_NATIVE_CHECKPOINT` and the physical index from `SO101_WORKER_GPU_RANK`. Use a trusted checkpoint.
 
 ```bash
-export CUDA_VISIBLE_DEVICES=0
-export SO101_WORKER_GPU_RANK=0
+CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-$(nvidia-smi --id=0 --query-gpu=uuid --format=csv,noheader)}"
+export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:?Set the assigned GPU UUID}"
+SO101_WORKER_GPU_RANK="$(nvidia-smi --id="$CUDA_VISIBLE_DEVICES" --query-gpu=index --format=csv,noheader,nounits)"
+export SO101_WORKER_GPU_RANK="${SO101_WORKER_GPU_RANK:?GPU lookup failed}"
 playground train rsl_rl --env=SO101PickCube --device=cuda --seed=0 \
   --overrides='{"nworld":16,"max_iterations":1}' --logdir=outputs/so101-native
 export SO101_NATIVE_CHECKPOINT="$PWD/outputs/so101-native/model_0.pt"
@@ -59,9 +62,9 @@ python -m playground_hub.train device=cuda worker_gpu_rank="$SO101_WORKER_GPU_RA
 python -m pytest -q envs/mujoco_playground/tests -k gpu
 ```
 
-The comparison covers 16 worlds through one timeout reset each. It also checks that a timeout resets only the affected worlds. It checks observations with absolute tolerance `5e-6` and rewards with `1e-6`. The done, timeout and step-type flags and restored actor, critic and optimizer state must agree exactly.
+The comparison covers 16 worlds through one timeout reset each. It also sends a CUDA action batch through the CPU RPC path and checks that a timeout resets only the affected worlds. It checks observations with absolute tolerance `5e-6` and rewards with `1e-6`. The done, timeout and step-type flags and restored actor, critic and optimizer state must agree exactly.
 
-On one B200 the maximum observation difference was `1.94e-6`. Comparing two independent native runs gives a maximum difference of `1.92e-6`. The resumed update collects 384 transitions and writes `outputs/so101-resumed/model_0.pt`.
+On one B200 the maximum observation difference was `1.94e-6`. Comparing two independent native rollouts gives a maximum difference of `1.92e-6`. The resumed update collects 384 transitions and writes `outputs/so101-resumed/model_0.pt`.
 
 ### Short training run
 
