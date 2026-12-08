@@ -6,7 +6,9 @@
 
 ## 安装
 
-在 Hub 根目录使用 Python 3.12 或 3.13 安装依赖。首次运行时若资产缓存为空，需要安装 Git 并能访问 GitHub。Playground 会拉取 [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie)。`MUJOCO_GL` 默认用 EGL 在无窗口环境中渲染。如果系统没有 EGL、但已安装 OSMesa，可以把它设为 `osmesa`。Playground 1.1.0 固定使用 commit `370c43965323c0944b433b202aac5058b5f907a9`。
+在 Hub 根目录使用 Python 3.12 或 3.13 安装依赖。首次运行时若资产缓存为空，需要安装 Git 并能访问 GitHub。Playground 1.1.0 会拉取 [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie) 在 commit `370c43965323c0944b433b202aac5058b5f907a9` 上的资产。
+
+`MUJOCO_GL` 默认用 EGL 在无窗口环境中渲染。如果系统没有 EGL，但已安装 OSMesa，可以把它设为 `osmesa`。
 
 ```bash
 python -m pip install rlinf==0.3.0
@@ -45,15 +47,21 @@ CUDA_VISIBLE_DEVICES="" SO101_NATIVE_CHECKPOINT="" python -m pytest -q envs/mujo
 
 ### 单卡验证
 
-使用支持 CUDA 的 PyTorch，沿用安装段的环境变量，并按验证段安装 `pytest`。将 `CUDA_VISIBLE_DEVICES` 设为分配到的单张 GPU 的完整 UUID。若调度器只给了物理编号，可用 `nvidia-smi -L` 查 UUID。命令保留已有的 UUID，未设置时使用物理 GPU 0。以物理 GPU 3 为例，RLinf 使用 `SO101_WORKER_GPU_RANK=3`，PyTorch 将设备识别为 `cuda:0`。
+使用支持 CUDA 的 PyTorch，沿用安装段的环境变量，并按验证段安装 `pytest`。将 `CUDA_VISIBLE_DEVICES` 设为分配到的单张 GPU 的完整 UUID。若调度器只给了物理编号，可用 `nvidia-smi -L` 查 UUID。如果调度器预设了 `0,1` 之类的列表，运行下面的命令前，先运行 `export CUDA_VISIBLE_DEVICES='<assigned GPU UUID>'`，填入已分配的一张卡的 UUID。在独立主机上未设置该变量或将它留空时，命令会选择物理 GPU 0。
+
+RLinf 按宿主机的物理编号分配设备。分到物理 GPU 3 时，`SO101_WORKER_GPU_RANK=3`，PyTorch 将这张卡识别为 `cuda:0`。
 
 先用原生 runner 训练并保存 checkpoint，再由 Hub 加载并续跑一次 PPO，最后运行 GPU rollout 测试。GPU 测试通过 `SO101_NATIVE_CHECKPOINT` 读取 checkpoint 路径，通过 `SO101_WORKER_GPU_RANK` 读取物理编号。请使用可信来源的 checkpoint。
 
 ```bash
 CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-$(nvidia-smi --id=0 --query-gpu=uuid --format=csv,noheader)}"
 export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:?Set the assigned GPU UUID}"
-SO101_WORKER_GPU_RANK="$(nvidia-smi --id="$CUDA_VISIBLE_DEVICES" --query-gpu=index --format=csv,noheader,nounits)"
-export SO101_WORKER_GPU_RANK="${SO101_WORKER_GPU_RANK:?GPU lookup failed}"
+SO101_WORKER_GPU_RANK="$(
+  if [[ "$CUDA_VISIBLE_DEVICES" =~ ^GPU-[[:xdigit:]-]+$ ]]; then
+    nvidia-smi --id="$CUDA_VISIBLE_DEVICES" --query-gpu=index --format=csv,noheader,nounits
+  fi
+)"
+export SO101_WORKER_GPU_RANK="${SO101_WORKER_GPU_RANK:?Set CUDA_VISIBLE_DEVICES to one assigned GPU UUID}"
 playground train rsl_rl --env=SO101PickCube --device=cuda --seed=0 \
   --overrides='{"nworld":16,"max_iterations":1}' --logdir=outputs/so101-native
 export SO101_NATIVE_CHECKPOINT="$PWD/outputs/so101-native/model_0.pt"

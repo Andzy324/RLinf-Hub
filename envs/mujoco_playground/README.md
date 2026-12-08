@@ -6,7 +6,9 @@ Run state-based PPO for `SO101PickCube` from [MuJoCo Playground](https://github.
 
 ## Install
 
-Install the dependencies from the Hub root with Python 3.12 or 3.13. The first run with an empty asset cache needs Git and access to GitHub. Playground fetches [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie) from GitHub on the first run. `MUJOCO_GL` defaults to EGL for headless rendering. Set it to `osmesa` if EGL is unavailable and OSMesa is installed. Playground 1.1.0 pins the assets at `370c43965323c0944b433b202aac5058b5f907a9`.
+Install the dependencies from the Hub root with Python 3.12 or 3.13. With an empty asset cache, Playground 1.1.0 uses Git and GitHub access to fetch [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie) assets at commit `370c43965323c0944b433b202aac5058b5f907a9`.
+
+`MUJOCO_GL` defaults to EGL for headless rendering. Set it to `osmesa` if EGL is unavailable and OSMesa is installed.
 
 ```bash
 python -m pip install rlinf==0.3.0
@@ -45,15 +47,21 @@ Expect the CPU rollout test to pass. Leave `SO101_NATIVE_CHECKPOINT` empty to sk
 
 ### Single-GPU verification
 
-Use a CUDA-enabled PyTorch install. Keep the environment exports from Install and install `pytest` as shown under Verification. Set `CUDA_VISIBLE_DEVICES` to the full UUID of one assigned GPU. If you have its physical index, use `nvidia-smi -L` to find the UUID. The commands keep the supplied UUID and default to physical GPU 0. RLinf uses the physical host index, so a job assigned physical GPU 3 uses `SO101_WORKER_GPU_RANK=3` even though PyTorch sees it as `cuda:0`.
+Use a CUDA-enabled PyTorch install. Keep the environment exports from Install and install `pytest` as shown under Verification. Set `CUDA_VISIBLE_DEVICES` to the full UUID of one assigned GPU. If you have its physical index, use `nvidia-smi -L` to find the UUID. If the scheduler sets a list such as `0,1`, run `export CUDA_VISIBLE_DEVICES='<assigned GPU UUID>'` with the UUID of one GPU from your allocation before running the commands below. On a standalone host, leaving the variable unset or empty selects physical GPU 0.
+
+RLinf uses the physical host index, so a job assigned physical GPU 3 uses `SO101_WORKER_GPU_RANK=3` even though PyTorch sees it as `cuda:0`.
 
 Train with the native runner, resume the checkpoint in Hub for one PPO update, then run the GPU rollout test. The GPU test reads the checkpoint path from `SO101_NATIVE_CHECKPOINT` and the physical index from `SO101_WORKER_GPU_RANK`. Use a trusted checkpoint.
 
 ```bash
 CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-$(nvidia-smi --id=0 --query-gpu=uuid --format=csv,noheader)}"
 export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:?Set the assigned GPU UUID}"
-SO101_WORKER_GPU_RANK="$(nvidia-smi --id="$CUDA_VISIBLE_DEVICES" --query-gpu=index --format=csv,noheader,nounits)"
-export SO101_WORKER_GPU_RANK="${SO101_WORKER_GPU_RANK:?GPU lookup failed}"
+SO101_WORKER_GPU_RANK="$(
+  if [[ "$CUDA_VISIBLE_DEVICES" =~ ^GPU-[[:xdigit:]-]+$ ]]; then
+    nvidia-smi --id="$CUDA_VISIBLE_DEVICES" --query-gpu=index --format=csv,noheader,nounits
+  fi
+)"
+export SO101_WORKER_GPU_RANK="${SO101_WORKER_GPU_RANK:?Set CUDA_VISIBLE_DEVICES to one assigned GPU UUID}"
 playground train rsl_rl --env=SO101PickCube --device=cuda --seed=0 \
   --overrides='{"nworld":16,"max_iterations":1}' --logdir=outputs/so101-native
 export SO101_NATIVE_CHECKPOINT="$PWD/outputs/so101-native/model_0.pt"
