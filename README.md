@@ -77,7 +77,7 @@ Each entry is self-contained inside `<category>/<project_name>/`:
 
 | Work | Paper / Upstream | Contributor | RLinf Version | Summary |
 |---|---|---|---|---|
-| *Open for contributions* | See [Issue #1943](https://github.com/RLinf/RLinf/issues/1943) | — | — | Flow/diffusion RL, offline-to-online VLA RL, humanoid RL, agentic RL |
+| [Dr. GRPO](algorithms/dr_grpo/) | [understand-r1-zero](https://github.com/sail-sg/understand-r1-zero) | [@QuincyQAQ](https://github.com/QuincyQAQ) | `main (c554a1a)` | Single-turn math colocated FSDP training via `RLINF_EXT_MODULE` (10-step smoke recipe) |
 
 ### Models ([`models/`](models/))
 
