@@ -34,6 +34,8 @@ from tensordict import TensorDict
 
 class UnitreeH1Worker(Worker):
     def __init__(self, seed: int, backend: str = "cpu", num_envs: int = 1):
+        if backend not in {"cpu", "mjwarp"}:
+            raise ValueError(f"Expected backend 'cpu' or 'mjwarp', got {backend!r}.")
         super().__init__()
         import jax
         from loco_mujoco.task_factories import DefaultDatasetConf, ImitationFactory
