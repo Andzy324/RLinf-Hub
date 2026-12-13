@@ -35,12 +35,15 @@ models/cosmos_policy/
 ├── uv.toml
 ├── configs/
 │   ├── cosmos_policy.yaml
-│   └── libero_10_cosmos_policy_eval.yaml
+│   ├── libero_10_cosmos_policy_eval.yaml
+│   └── parity/
+│       └── libero_spatial_task0.yaml
 ├── cosmos_policy/
 │   ├── __init__.py
 │   ├── adapter.py
 │   └── observation.py
 └── tests/
+    ├── libero_parity.py
     ├── test_cosmos_policy.py
     └── ray_smoke.py
 ```
@@ -219,7 +222,9 @@ python -m pytest -q models/cosmos_policy/tests/test_cosmos_policy.py
 python models/cosmos_policy/tests/ray_smoke.py
 ```
 
-脚本默认读取 `configs/cosmos_policy.yaml`。默认任务指令为 `put both the alphabet soup and the tomato sauce in the basket`。可用 `COSMOS_POLICY_SMOKE_TASK` 指定 T5 缓存中的其他任务指令。测试通过后打印 `RAY_SMOKE_OK`。
+脚本默认读取 `configs/cosmos_policy.yaml`。要使用本地模型资源，复制这份配置，将 `model_path`、`dataset_stats_path` 和 `t5_text_embeddings_path` 改为对应的本地路径，再将 `COSMOS_POLICY_CONFIG` 设为配置副本的路径。可用 `COSMOS_POLICY_RAY_WORKERS` 指定 worker 数量。
+
+默认任务指令为 `put both the alphabet soup and the tomato sauce in the basket`。可用 `COSMOS_POLICY_SMOKE_TASK` 指定 T5 缓存中的其他任务指令。测试通过后打印 `RAY_SMOKE_OK`。
 
 在两张 NVIDIA A100-SXM4 80 GB 上实测。两个 worker 均通过测试，输出形状为 `[1, 16, 7]` 的 CPU FP32 动作块。下表列出预热后的单次推理延迟和 PyTorch 峰值显存分配量。
 
