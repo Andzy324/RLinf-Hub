@@ -35,12 +35,15 @@ models/cosmos_policy/
 ├── uv.toml
 ├── configs/
 │   ├── cosmos_policy.yaml
-│   └── libero_10_cosmos_policy_eval.yaml
+│   ├── libero_10_cosmos_policy_eval.yaml
+│   └── parity/
+│       └── libero_spatial_task0.yaml
 ├── cosmos_policy/
 │   ├── __init__.py
 │   ├── adapter.py
 │   └── observation.py
 └── tests/
+    ├── libero_parity.py
     ├── test_cosmos_policy.py
     └── ray_smoke.py
 ```
