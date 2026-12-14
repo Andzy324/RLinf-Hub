@@ -79,6 +79,7 @@ RLinf-Hub/
 |---|---|---|---|---|
 | [Dr. GRPO](algorithms/dr_grpo/README.zh-CN.md) | [understand-r1-zero](https://github.com/sail-sg/understand-r1-zero) | [@QuincyQAQ](https://github.com/QuincyQAQ) | `main (c554a1a)` | 通过 `RLINF_EXT_MODULE` 接入的单轮数学同卡 FSDP 训练扩展（10 步短测配置） |
 | [RLOO](algorithms/rloo/README.zh-CN.md) | [Ahmadian 等，ACL 2024](https://aclanthology.org/2024.acl-long.662/) | [@QuincyQAQ](https://github.com/QuincyQAQ) | `main (c554a1a)` | 单轮数学推理的留一法序列目标与 on-policy FSDP 配置 |
+| [VLA-MOPD](algorithms/vla_mopd/README.zh-CN.md) | [VLA-MOPD](https://arxiv.org/abs/2611.12286)（[GitHub](https://github.com/yxuan1234/VLA-MOPD)） | [@yxuan1234](https://github.com/yxuan1234) | `main (e33a868eb)` + [RLinf#2079](https://github.com/RLinf/RLinf/pull/2079) | 基于 `RLINF_EXT_MODULE` 接入的 Pi0.5 LIBERO 多教师在线流匹配蒸馏 |
 
 ### 模型（[`models/`](models/)）
 
@@ -95,6 +96,7 @@ RLinf-Hub/
 | [Newton 物理后端](envs/newton/README.zh-CN.md) | [Newton](https://github.com/newton-physics/newton) | [@AsakaTigar](https://github.com/AsakaTigar) | `v0.4.0` (`28dea4ba`) | 用 Newton 批量仿真球体，支持 RLinf 评估和 PPO 短测 |
 | [LocoMuJoCo UnitreeH1](envs/loco_mujoco/README.zh-CN.md) | [LocoMuJoCo](https://github.com/robfiras/loco-mujoco) | [@Andzy324](https://github.com/Andzy324) | `0.3.0` | 在 CPU 或 MuJoCo Warp 上用单个 worker 运行 PPO，训练 UnitreeH1 的行走模仿策略 |
 | [HumanoidMimicGen G1 按钮任务](envs/humanoid_mimicgen/README.zh-CN.md) | [HumanoidMimicGen](https://github.com/NVlabs/humanoidmimicgen) | [@Andzy324](https://github.com/Andzy324) | `0.3.0` | 对照原生环境与 RLinf worker 的 G1 动作回放 |
+| [VLABench](envs/vlabench/README.zh-CN.md) | [OpenMOSS/VLABench](https://github.com/OpenMOSS/VLABench) | [@cyanseek](https://github.com/cyanseek) | `28dea4b` | 语言指令插花场景回放 |
 
 ### 真机机器人（[`robots/`](robots/)）
 
