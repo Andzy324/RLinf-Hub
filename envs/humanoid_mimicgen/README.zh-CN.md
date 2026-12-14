@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-在 [HumanoidMimicGen](https://github.com/NVlabs/humanoidmimicgen) 原生环境和 RLinf 0.3.0 的单个 CPU worker 中，回放同一段 G1 `LMPushButton` 录制动作，逐步对照结果。
+在 [HumanoidMimicGen](https://github.com/NVlabs/humanoidmimicgen) 原生环境和 RLinf 0.3.0 的单个 CPU worker 中，回放同一段 G1 `LMPushButton` 录制动作，逐步对照结果。原生回放与保存轨迹存在偏差，训练和 GPU 仿真未验证。
 
 ## 安装
 
@@ -20,7 +20,9 @@ hf download linkenv/humanoidmimicgen-g1-nine-task-action-replay \
 
 ## 运行
 
-在 Linux 上使用 MuJoCo 3.2.6。回到 Hub 根目录并保持之前的虚拟环境处于激活状态。启动命令默认使用 EGL，回放时关闭渲染。原生环境和 worker 会执行 `episode_000000` 中记录的同一组低层控制动作，并输出 JSON 摘要。
+在 Linux 上从 Hub 根目录运行，保持 `.venv` 激活。`requirements.txt` 中的 `humanoidmimicgen` 依赖会安装 MuJoCo 3.2.6。回放关闭渲染，但默认的 EGL 后端仍需系统提供 EGL 库。若无 EGL 且已安装 OSMesa，请先运行 `export MUJOCO_GL=osmesa`。
+
+下方命令用 `dataset=...` 指定 [Hydra 配置](configs/pushbutton_replay.yaml) 中的数据集目录。脚本启动一个本地 RLinf worker，与原生环境分别执行 `episode_000000` 中的同一组低层控制动作。
 
 ```bash
 export RAY_ADDRESS=local RAY_TMPDIR=/tmp
@@ -29,9 +31,26 @@ export PYTHONPATH="$PWD/envs/humanoid_mimicgen${PYTHONPATH:+:$PYTHONPATH}"
 CUDA_VISIBLE_DEVICES="" python -m humanoid_mimicgen_hub.replay dataset="$PWD/hmg-replay/datasets/02_push_button"
 ```
 
+本次回放输出的 JSON 摘要如下。步数索引从 0 开始。
+
+```json
+{
+  "steps": 1249,
+  "native_worker_max_abs": 0.0,
+  "native_recorded_max_abs": 1.488040535562488,
+  "native_recorded_first_over_1e_5": 338,
+  "reward_terminated_truncated_success": "exact",
+  "first_success_step_zero_based": 360,
+  "success_steps": 20,
+  "final_success": false
+}
+```
+
+worker 与原生环境的状态逐步一致（`native_worker_max_abs=0.0`），奖励、终止、截断和任务成功标志也完全一致。任务共 20 步判定成功，最后一步未成功。原生回放与保存轨迹在各状态分量上的最大绝对差于第 338 步首次超过上游回放脚本的容差 `1e-5`。
+
 ## 验证
 
-在 Hub 根目录运行离线测试，检查 Hydra 配置加载、录制动作回放和任务校验。测试无需仿真资源，也无需启动 Ray。
+保持 `.venv` 激活，在 Hub 根目录运行离线测试，检查 Hydra 配置、录制动作、任务校验、结果对照和资源释放。测试无需仿真资源或 Ray 集群。
 
 ```bash
 uv pip install pytest
@@ -39,6 +58,4 @@ PYTHONPATH="$PWD/envs/humanoid_mimicgen${PYTHONPATH:+:$PYTHONPATH}" \
   python -m pytest -q envs/humanoid_mimicgen/tests
 ```
 
-离线测试应全部通过。1,249 步回放中，两边的 reward、termination、truncation 和任务成功标志一致。JSON 摘要中的 `native_worker_max_abs` 为 `0.0`。首次判定成功是第 360 步（从 0 开始计数），共 20 步成功，最后一步为未成功。
-
-同一命令还会报告原生回放与数据集中保存的轨迹之间，各状态分量的最大绝对差。第 338 步首次超过上游播放器的绝对容差 `1e-5`。训练、GPU 仿真和保存轨迹的精确复现尚未验证。
+预期结果为 `20 passed`。

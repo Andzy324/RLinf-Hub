@@ -19,7 +19,7 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from humanoid_mimicgen_hub.replay import Episode
+from humanoid_mimicgen_hub.env import Episode
 from hydra import compose, initialize_config_dir
 
 
@@ -32,9 +32,8 @@ def test_replay_dataset_override():
     assert recipe.dataset == "recorded"
 
 
-@pytest.mark.parametrize("task_name", ["LMPushButton", "LMPickPlace"])
-def test_recorded_episode_contract(monkeypatch, tmp_path, task_name):
-    dataset = tmp_path / "episode"
+@pytest.fixture
+def recording(monkeypatch):
     states = np.array([[1.0, 2.0], [3.0, 4.0]])
     actions = np.array([[0.5, -0.5]])
     frames = {
@@ -42,7 +41,7 @@ def test_recorded_episode_contract(monkeypatch, tmp_path, task_name):
         "data/demo_1/wbc_goal": actions,
         "data/demo_1/model_file": "scene.xml",
     }
-    recorded = {"robot": "G1", "task_name": task_name}
+    recorded = {"robot": "G1", "task_name": "LMPushButton"}
     config = SimpleNamespace(**recorded, controller_initial_base_height=0.8)
     playback = SimpleNamespace(
         ActionEnv=Mock(),
@@ -54,12 +53,47 @@ def test_recorded_episode_contract(monkeypatch, tmp_path, task_name):
     monkeypatch.setitem(sys.modules, "humanoidmimicgen.dataset_playback", playback)
     monkeypatch.setitem(sys.modules, "humanoidmimicgen.wbc_runtime", runtime)
 
-    if task_name != "LMPushButton":
-        with pytest.raises(ValueError, match="Expected G1 LMPushButton"):
-            Episode(dataset)
-        runtime.get_env.assert_not_called()
-        return
+    return playback, runtime, config
 
+
+@pytest.mark.parametrize(
+    "field, value", [("robot", "H1"), ("task_name", "LMPickPlace")]
+)
+def test_unsupported_recording(recording, tmp_path, field, value):
+    _, runtime, config = recording
+    setattr(config, field, value)
+    with pytest.raises(ValueError, match="Expected G1 LMPushButton"):
+        Episode(tmp_path)
+    runtime.get_env.assert_not_called()
+
+
+@pytest.mark.parametrize("field", ["seeds", "states", "wbc_goal"])
+def test_empty_recording(recording, tmp_path, field):
+    playback, runtime, _ = recording
+    seeds, frames, _ = playback.load_playback_dataset.return_value
+    if field == "seeds":
+        seeds.clear()
+    else:
+        frames["data/demo_1/" + field] = []
+    with pytest.raises(ValueError, match="Expected at least"):
+        Episode(tmp_path)
+    runtime.get_env.assert_not_called()
+
+
+def test_failed_reset_closes_env(recording, tmp_path):
+    playback, _, _ = recording
+    env = playback.ActionEnv.return_value
+    env.reset_to.side_effect = ValueError("invalid reset")
+    env.close.side_effect = RuntimeError("close failed")
+    with pytest.raises(ValueError, match="invalid reset"):
+        Episode(tmp_path)
+    env.close.assert_called_once_with()
+
+
+def test_recorded_episode_contract(recording, tmp_path):
+    playback, runtime, config = recording
+    dataset = tmp_path / "episode"
+    states = playback.load_playback_dataset.return_value[1]["data/demo_1/states"]
     env = playback.ActionEnv.return_value
     env.step_recorded.return_value = (
         None,
@@ -87,4 +121,17 @@ def test_recorded_episode_contract(monkeypatch, tmp_path, task_name):
     assert type(reward) is float and reward == 0.75
     assert terminated is False and truncated is True and success is True
     episode.close()
+    episode.close()
     env.close.assert_called_once_with()
+    with pytest.raises(RuntimeError, match="closed"):
+        episode.state()
+    with pytest.raises(RuntimeError, match="closed"):
+        episode.step(action)
+
+
+def test_invalid_initial_state_skips_env(recording, tmp_path):
+    playback, runtime, _ = recording
+    playback.load_playback_dataset.return_value[1]["data/demo_1/states"][0, 0] = np.nan
+    with pytest.raises(ValueError, match="Non-finite"):
+        Episode(tmp_path)
+    runtime.get_env.assert_not_called()
