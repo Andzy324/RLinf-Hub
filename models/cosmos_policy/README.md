@@ -95,7 +95,7 @@ Evaluation uses the assets below from the [Hugging Face model repository](https:
 Download the verified revision from the active environment.
 
 ```bash
-COSMOS_POLICY_ASSETS_DIR="$PWD/Cosmos-Policy-LIBERO-Predict2-2B"
+COSMOS_POLICY_ASSETS_DIR="$RLINF_HUB_PATH/outputs/Cosmos-Policy-LIBERO-Predict2-2B"
 hf download nvidia/Cosmos-Policy-LIBERO-Predict2-2B \
   --revision cb689ec0e3347c13667d70a78a3447388f5c3bb8 \
   --local-dir "$COSMOS_POLICY_ASSETS_DIR"
@@ -269,7 +269,7 @@ The evaluation used the pinned official weights on eight NVIDIA A100-SXM4 80 GB 
 
 ### Single-task LIBERO parity
 
-Keep the installation environment and the exports above active in the same Bash shell. Assign one NVIDIA GPU and set `CUDA_VISIBLE_DEVICES` to its numeric index, for example `export CUDA_VISIBLE_DEVICES=0` if GPU 0 is assigned to you. If the scheduler supplies UUIDs or multiple GPUs, use `nvidia-smi --query-gpu=index,uuid --format=csv` to find the numeric index of one GPU in your allocation. This recipe launches one rollout and one environment worker on that GPU.
+After installation and model asset preparation, activate the RLinf virtual environment in Bash and set `RLINF_PATH` and `RLINF_HUB_PATH`. This command reuses the downloaded model assets. If they are stored elsewhere, set `COSMOS_POLICY_ASSETS_DIR` to that absolute directory. Assign one NVIDIA GPU and set `CUDA_VISIBLE_DEVICES` to its numeric index, for example `export CUDA_VISIBLE_DEVICES=0` if GPU 0 is assigned to you. If the scheduler supplies UUIDs or multiple GPUs, use `nvidia-smi --query-gpu=index,uuid --format=csv` to find the numeric index of one GPU in your allocation. This recipe launches one rollout and one environment worker on that GPU.
 
 This profile selects LIBERO Spatial task 0, reset state 0, and 10 settling steps. The first Python command resets the native and RLinf environments independently to the same fixed initial state. It compares their observations and first action chunks after settling, checks that RLinf passes that chunk of 7-D actions to LIBERO unchanged, and runs an upstream native episode. The second Python command runs one episode through RLinf’s standard evaluation entry point.
 
@@ -282,16 +282,14 @@ This profile selects LIBERO Spatial task 0, reset state 0, and 10 settling steps
   fi
   export CUDA_VISIBLE_DEVICES
   cd "$RLINF_HUB_PATH"
+  export COSMOS_POLICY_HUB_DIR="$RLINF_HUB_PATH/models/cosmos_policy"
+  export PYTHONPATH="$RLINF_PATH:$COSMOS_POLICY_HUB_DIR${PYTHONPATH:+:$PYTHONPATH}"
   export EMBODIED_PATH="$RLINF_PATH/examples/embodiment"
   export RLINF_EXT_MODULE=cosmos_policy DETERMINISTIC=True
   export MUJOCO_GL=egl PYOPENGL_PLATFORM=egl
   export RAY_ADDRESS=local RAY_TMPDIR=/tmp
-  export COSMOS_LIBERO_CKPT="$PWD/outputs/Cosmos-Policy-LIBERO-Predict2-2B"
+  export COSMOS_LIBERO_CKPT="${COSMOS_POLICY_ASSETS_DIR:-$RLINF_HUB_PATH/outputs/Cosmos-Policy-LIBERO-Predict2-2B}"
   export COSMOS_PARITY_OUTPUT="$PWD/outputs/cosmos-libero-parity"
-
-  hf download nvidia/Cosmos-Policy-LIBERO-Predict2-2B \
-    --revision cb689ec0e3347c13667d70a78a3447388f5c3bb8 \
-    --local-dir "$COSMOS_LIBERO_CKPT"
 
   python "$COSMOS_POLICY_HUB_DIR/tests/libero_parity.py" \
     "$COSMOS_LIBERO_CKPT" "$COSMOS_PARITY_OUTPUT"

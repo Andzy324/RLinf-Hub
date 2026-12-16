@@ -95,7 +95,7 @@ uv --config-file models/cosmos_policy/uv.toml pip install \
 在已激活的环境中运行以下命令，将已验证版本下载到本地。
 
 ```bash
-COSMOS_POLICY_ASSETS_DIR="$PWD/Cosmos-Policy-LIBERO-Predict2-2B"
+COSMOS_POLICY_ASSETS_DIR="$RLINF_HUB_PATH/outputs/Cosmos-Policy-LIBERO-Predict2-2B"
 hf download nvidia/Cosmos-Policy-LIBERO-Predict2-2B \
   --revision cb689ec0e3347c13667d70a78a3447388f5c3bb8 \
   --local-dir "$COSMOS_POLICY_ASSETS_DIR"
@@ -263,13 +263,13 @@ python models/cosmos_policy/tests/ray_smoke.py
 
 | 指标 | 结果 |
 |---|---:|
-| `num_trajectories` | 480 |
-| `success_once` | 97.29%（467 / 480） |
-| `success_at_end` | 82.92%（398 / 480） |
+| 轨迹数（`num_trajectories`） | 480 |
+| 轨迹中至少成功一次（`success_once`） | 97.29%（467 / 480） |
+| 轨迹最后一步成功（`success_at_end`） | 82.92%（398 / 480） |
 
 ### LIBERO 单任务对照验证
 
-在完成上文安装的同一个 Bash shell 中保留虚拟环境和环境变量。使用一张分配给你的 NVIDIA GPU，并用数字编号设置 `CUDA_VISIBLE_DEVICES`。例如，分到 GPU 0 就执行 `export CUDA_VISIBLE_DEVICES=0`。如果调度器给的是 GPU UUID 或多张卡，可以用 `nvidia-smi --query-gpu=index,uuid --format=csv` 查找其中一张已分配 GPU 的数字编号。此配置在这张卡上各启动一个 rollout worker 和 environment worker。
+完成安装和模型资源准备后，在 Bash shell 中激活 RLinf 虚拟环境并设置 `RLINF_PATH` 和 `RLINF_HUB_PATH`。此命令复用上文下载的模型资源。若资源存放在其他位置，请将 `COSMOS_POLICY_ASSETS_DIR` 设为该绝对路径。使用一张分配给你的 NVIDIA GPU，并用数字编号设置 `CUDA_VISIBLE_DEVICES`。例如，分到 GPU 0 就执行 `export CUDA_VISIBLE_DEVICES=0`。如果调度器给的是 GPU UUID 或多张卡，可以用 `nvidia-smi --query-gpu=index,uuid --format=csv` 查找其中一张已分配 GPU 的数字编号。此配置在这张卡上各启动一个 rollout worker 和 environment worker。
 
 这一配置选定 LIBERO Spatial 的任务 0 和初始状态 0，正式执行前先运行 10 个 settling steps。第一条 Python 命令分别将原生和 RLinf 环境重置到同一个固定初始状态，对照完成 settling steps 后的观测和首个 action chunk，检查 RLinf 是否将该 chunk 的 7 维动作原样传给 LIBERO，最后运行一个原生 episode。第二条 Python 命令使用 RLinf 的标准评测入口运行一次闭环。
 
@@ -282,16 +282,14 @@ python models/cosmos_policy/tests/ray_smoke.py
   fi
   export CUDA_VISIBLE_DEVICES
   cd "$RLINF_HUB_PATH"
+  export COSMOS_POLICY_HUB_DIR="$RLINF_HUB_PATH/models/cosmos_policy"
+  export PYTHONPATH="$RLINF_PATH:$COSMOS_POLICY_HUB_DIR${PYTHONPATH:+:$PYTHONPATH}"
   export EMBODIED_PATH="$RLINF_PATH/examples/embodiment"
   export RLINF_EXT_MODULE=cosmos_policy DETERMINISTIC=True
   export MUJOCO_GL=egl PYOPENGL_PLATFORM=egl
   export RAY_ADDRESS=local RAY_TMPDIR=/tmp
-  export COSMOS_LIBERO_CKPT="$PWD/outputs/Cosmos-Policy-LIBERO-Predict2-2B"
+  export COSMOS_LIBERO_CKPT="${COSMOS_POLICY_ASSETS_DIR:-$RLINF_HUB_PATH/outputs/Cosmos-Policy-LIBERO-Predict2-2B}"
   export COSMOS_PARITY_OUTPUT="$PWD/outputs/cosmos-libero-parity"
-
-  hf download nvidia/Cosmos-Policy-LIBERO-Predict2-2B \
-    --revision cb689ec0e3347c13667d70a78a3447388f5c3bb8 \
-    --local-dir "$COSMOS_LIBERO_CKPT"
 
   python "$COSMOS_POLICY_HUB_DIR/tests/libero_parity.py" \
     "$COSMOS_LIBERO_CKPT" "$COSMOS_PARITY_OUTPUT"
