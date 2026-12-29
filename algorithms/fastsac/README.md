@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-Train a stochastic policy on MuJoCo Warp Hopper with [RLinf 2e2243d7e](https://github.com/RLinf/RLinf/commit/2e2243d7edeaab1fd55d559685841f31a991036d). This CPU recipe follows the actor, entropy and categorical critic objectives in [Holosoma FastSAC](https://github.com/amazon-far/holosoma/tree/2d1b39bf761a8c4e9eac9b0594a34da493c41dfd/src/holosoma/holosoma/agents/fast_sac).
+Train a stochastic policy on MuJoCo Warp Hopper with [RLinf 2e2243d7e](https://github.com/RLinf/RLinf/commit/2e2243d7edeaab1fd55d559685841f31a991036d). The CPU and CUDA recipe follows the actor, entropy and categorical critic objectives in [Holosoma FastSAC](https://github.com/amazon-far/holosoma/tree/2d1b39bf761a8c4e9eac9b0594a34da493c41dfd/src/holosoma/holosoma/agents/fast_sac).
 
 ## Install
 
@@ -16,7 +16,7 @@ source .venv-fastsac/bin/activate
 uv pip install --torch-backend cpu -e ../RLinf-fastsac torch==2.11.0 numpy==2.4.6 ray==2.59.0 hydra-core==1.3.7 pytest==9.1.1 -r algorithms/fastsac/requirements.txt
 ```
 
-## Usage
+## CPU usage
 
 Keep the environment active. The exports let the driver and Ray worker register the `fastsac` policy loss. Add `worker=false` to both commands to run in the driver.
 
@@ -35,7 +35,7 @@ The first run collects 24 transitions and performs 5 updates. The second restore
 
 In [train.yaml](configs/train.yaml), `training.worlds=4` runs four environments in parallel. Each step stores one transition per environment. After `training.warmup=8` transitions, each step samples a batch of 8 and updates the actor, both critics and the entropy temperature. Each critic projects its own soft target onto 33 atoms. Timeouts bootstrap from the final observation. A true termination always stops bootstrapping.
 
-## Verification
+## Verification on CPU
 
 With the same exports, run the offline tests first, then enable the simulator test.
 
@@ -44,4 +44,54 @@ python -m pytest -q algorithms/fastsac/tests
 FASTSAC_LIVE=1 python -m pytest -q algorithms/fastsac/tests
 ```
 
-The offline run passed 12 tests and skipped the simulator test. All 13 passed with it enabled. On CPU with seed 917, direct and worker checkpoints matched exactly after both runs. The final temperature was 0.099500 at update 5 and 0.099197 at update 8. This short run checks training and resume only. Throughput and policy convergence remain unmeasured.
+The offline run passed 13 tests and skipped both live tests. With `FASTSAC_LIVE` enabled, 14 passed and the CUDA test was skipped. On CPU with seed 917, direct and worker checkpoints matched exactly after both runs. The final temperature was 0.099500 at update 5 and 0.099197 at update 8.
+
+## CUDA training and resume
+
+Reuse the RLinf checkout at `../RLinf-fastsac` and create a separate environment. The commands use the tested `cu130` build. Choose a compatible CUDA build for your system.
+
+```bash
+uv venv --python 3.11 .venv-fastsac-cuda
+source .venv-fastsac-cuda/bin/activate
+uv pip install --torch-backend cu130 -e ../RLinf-fastsac torch==2.11.0 numpy==2.4.6 ray==2.59.0 hydra-core==1.3.7 pytest==9.1.1 -r algorithms/fastsac/requirements.txt
+```
+
+Expose one device to both PyTorch and Warp. The direct recipe shares their current stream. The Ray worker supports CPU only.
+
+Run the following commands in the activated environment. Resume on the same backend with the same training settings.
+
+```bash
+export PYTHONPATH="$PWD/algorithms/fastsac"
+export RLINF_EXT_MODULE=rlinf_fastsac OMP_NUM_THREADS=1
+mkdir -p outputs
+out=$(mktemp -d "$PWD/outputs/fastsac-cuda.XXXXXXXX")
+python -m rlinf_fastsac.train backend=cuda worker=false checkpoint="$out/hopper.pt"
+python -m rlinf_fastsac.train backend=cuda worker=false resume="$out/hopper.pt" steps=3 checkpoint="$out/resumed.pt"
+FASTSAC_CUDA=1 python -m pytest -q algorithms/fastsac/tests -k cuda_restore
+```
+
+The CUDA test passed. The two runs completed 5 and 8 cumulative updates. The CUDA test checks network weights, optimizer state, replay contents and the sampling generator before training continues in fresh episodes.
+
+## Hopper comparison
+
+The optional comparison imports the existing [FastTD3](../fasttd3/) baseline. After the CUDA commands, use a new output directory for each comparison. The script writes a JSONL file and a final checkpoint for each run.
+
+```bash
+comparison=$(mktemp -d "$out/comparison.XXXXXXXX")
+PYTHONPATH="$PWD/algorithms/fastsac:$PWD/algorithms/fasttd3" python -m rlinf_fastsac.compare_hopper "$comparison"
+```
+
+Both recipes use seeds 917, 918 and 919, 32 parallel environments, batches of 256 and 100,000 training transitions per seed. At initialization and every 20,000 transitions, each deterministic policy runs from the same 16 fixed initial states with a 1,000-step limit. FastSAC uses the squashed mean. FastTD3 disables exploration noise.
+
+Throughput includes environment steps, replay and learning. It excludes setup, evaluation and checkpoint writes. Each run performs 3,094 critic updates. FastSAC updates the actor every time and FastTD3 every other time. These measurements compare the two Hub recipes on this workload. They do not establish convergence.
+
+The first three numeric columns show mean episode return at 100,000 transitions for each training seed. We report the mean and sample standard deviation across seeds and average the three per-run rates for throughput.
+
+| Algorithm | 917 | 918 | 919 | Mean ± SD | Transitions/s | Critic updates/s | Actor updates/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| FastSAC | 226.2 | 254.1 | 251.1 | 243.8 ± 15.3 | 416.1 | 12.87 | 12.87 |
+| FastTD3 | 692.1 | 143.2 | 147.5 | 327.6 ± 315.7 | 422.8 | 13.08 | 6.54 |
+
+FastSAC finished with similar returns across the three seeds. The high return for seed 917 lifted the FastTD3 mean. Thin lines and dots show individual runs. Bold lines and bars show means.
+
+![Hopper evaluation return and training throughput](figures/hopper.png)

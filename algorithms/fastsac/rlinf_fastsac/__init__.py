@@ -33,12 +33,18 @@ def actor_loss(
         or twin_q_values.shape != (2, log_prob.numel())
     ):
         raise ValueError("Expected twin_q_values [2, batch] and log_prob [batch]")
-    if alpha.ndim or not alpha.isfinite() or alpha <= 0:
+    if alpha.ndim:
+        raise ValueError("Expected scalar temperature")
+    if alpha.is_cuda:
+        import torch
+
+        torch._assert_async(alpha.isfinite() & (alpha > 0), "Invalid temperature")
+    elif not alpha.isfinite() or alpha <= 0:
         raise ValueError("Expected a finite positive scalar temperature")
     loss = (alpha.detach() * log_prob - twin_q_values.mean(0)).mean()
-    if not loss.isfinite():
+    if not loss.is_cuda and not loss.isfinite():
         raise FloatingPointError("Nonfinite actor loss")
-    return loss, {"actor_loss": loss.item()}
+    return loss, {"actor_loss": loss.detach() if loss.is_cuda else loss.item()}
 
 
 def checked_loss():

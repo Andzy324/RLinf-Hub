@@ -24,4 +24,6 @@ class FastSACWorker(Worker):
 
     def fit(self, cfg: DictConfig) -> dict:
         """Run the synchronous recipe to completion."""
+        if cfg.backend != "cpu":
+            raise ValueError("FastSACWorker requires backend=cpu")
         return train(cfg)

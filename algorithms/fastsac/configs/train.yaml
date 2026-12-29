@@ -1,3 +1,4 @@
+backend: cpu
 worker: true
 steps: 6
 resume: null

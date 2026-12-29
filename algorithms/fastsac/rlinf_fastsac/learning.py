@@ -83,12 +83,12 @@ class Learner:
     """Use one checkpointed generator for exploration, replay and policy updates."""
 
     def __init__(self, c: Recipe, obs: int, low: Tensor, high: Tensor):
-        if low.device.type != "cpu" or not (low == -1).all() or not (high == 1).all():
-            raise ValueError("Expected CPU action bounds [-1, 1]")
+        if low.device != high.device or not (low == -1).all() or not (high == 1).all():
+            raise ValueError("Expected colocated action bounds [-1, 1]")
         self.c = c
         self.loss = checked_loss()
-        self.rng = torch.Generator().manual_seed(c.seed + 1)
-        self.support = torch.linspace(c.lower, c.upper, c.atoms)
+        self.rng = torch.Generator(device=low.device).manual_seed(c.seed + 1)
+        self.support = torch.linspace(c.lower, c.upper, c.atoms, device=low.device)
         self.target_entropy = -len(low) * c.entropy_ratio
 
         def net(inputs, outputs):
@@ -105,9 +105,15 @@ class Learner:
             torch.random.default_generator.manual_seed(c.seed)
             self.actor = net(obs, 2 * len(low))
             self.q = nn.ModuleList(net(obs + len(low), c.atoms) for _ in range(2))
+        self.actor.to(low.device)
+        self.q.to(low.device)
         self.target = deepcopy(self.q).requires_grad_(False)
         self.temperature = nn.ParameterDict(
-            {"log_alpha": nn.Parameter(torch.tensor(math.log(c.initial_alpha)))}
+            {
+                "log_alpha": nn.Parameter(
+                    torch.tensor(math.log(c.initial_alpha), device=low.device)
+                )
+            }
         )
         self.policy = torch.optim.Adam(self.actor.parameters(), lr=c.lr)
         self.critic = torch.optim.Adam(self.q.parameters(), lr=c.lr)
@@ -118,7 +124,7 @@ class Learner:
         """Reparameterize a diagonal Gaussian and include the tanh Jacobian."""
         mean, raw = self.actor(obs).chunk(2, dim=-1)
         log_std = -1.5 + 3.5 * raw.tanh()
-        noise = torch.randn(mean.shape, generator=self.rng)
+        noise = torch.randn(mean.shape, generator=self.rng, device=mean.device)
         z = mean + noise * log_std.exp()
         normal = -0.5 * (noise.square() + math.log(2 * math.pi)) - log_std
         jacobian = 2 * (math.log(2) - z - F.softplus(-2 * z))
@@ -131,11 +137,19 @@ class Learner:
 
     @staticmethod
     def optimize(optimizer, module, loss):
-        if not loss.isfinite():
+        if loss.is_cuda:
+            torch._assert_async(loss.isfinite(), "Nonfinite training loss")
+        elif not loss.isfinite():
             raise FloatingPointError("Nonfinite training loss")
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
-        nn.utils.clip_grad_norm_(module.parameters(), math.inf, error_if_nonfinite=True)
+        if loss.is_cuda:
+            norm = torch.stack([p.grad.norm() for p in module.parameters()]).norm()
+            torch._assert_async(norm.isfinite(), "Nonfinite gradient")
+        else:
+            nn.utils.clip_grad_norm_(
+                module.parameters(), math.inf, error_if_nonfinite=True
+            )
         optimizer.step()
 
     def update(self, batch):
@@ -176,7 +190,9 @@ class Learner:
         self.updates += 1
         return dict(
             stats,
-            critic_loss=critic_loss.item(),
-            alpha=alpha.item(),
-            alpha_loss=alpha_loss.item(),
+            critic_loss=critic_loss.detach()
+            if critic_loss.is_cuda
+            else critic_loss.item(),
+            alpha=alpha.detach() if alpha.is_cuda else alpha.item(),
+            alpha_loss=alpha_loss.detach() if alpha_loss.is_cuda else alpha_loss.item(),
         )

@@ -14,9 +14,11 @@
 """Train a distributional stochastic policy on Hopper."""
 
 import logging
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import hydra
+import torch
 from omegaconf import DictConfig
 from rlinf.utils.ext_module import load_user_extension_module
 
@@ -28,10 +30,14 @@ from .session import Session
 def validate(cfg: DictConfig) -> Recipe:
     """Check inputs before scheduling a worker."""
     if (
-        set(cfg) != {"worker", "steps", "training", "checkpoint", "resume"}
+        set(cfg) != {"backend", "worker", "steps", "training", "checkpoint", "resume"}
         or type(cfg.worker) is not bool
     ):
-        raise ValueError("Expected worker, steps, training, checkpoint and resume")
+        raise ValueError(
+            "Expected backend, worker, steps, training, checkpoint and resume"
+        )
+    if cfg.backend not in ("cpu", "cuda") or (cfg.backend == "cuda" and cfg.worker):
+        raise ValueError("Use backend=cpu or backend=cuda worker=false")
     if type(cfg.steps) is not int or cfg.steps < 1:
         raise ValueError("Expected positive integer steps")
     for path in (cfg.checkpoint, cfg.resume):
@@ -43,25 +49,48 @@ def validate(cfg: DictConfig) -> Recipe:
     return recipe
 
 
+@contextmanager
+def execution(backend):
+    """Run Torch and Warp on the same stream for the direct CUDA recipe."""
+    if backend == "cpu":
+        yield torch.device("cpu")
+        return
+    platform = torch.get_device_module("cuda")
+    if backend != "cuda" or not platform.is_available() or platform.device_count() != 1:
+        raise RuntimeError("The direct CUDA recipe requires one visible CUDA device")
+    import warp as wp
+
+    wp.init()
+    if wp.get_cuda_device_count() != 1:
+        raise RuntimeError("Expected one CUDA device visible to Warp")
+    device = torch.device("cuda", platform.current_device())
+    stream = platform.current_stream(device)
+    with wp.ScopedStream(wp.stream_from_torch(stream)):
+        yield device
+        stream.synchronize()
+
+
 def train(cfg: DictConfig) -> dict:
     """Run additional vector steps, resuming into fresh worlds if requested."""
     c = validate(cfg)
-    from contextlib import closing
 
     from rlinf.envs.sim.mujoco_warp.mujoco_warp_env import MujocoWarpEnv
 
-    with closing(
-        MujocoWarpEnv(
-            {
-                "task_name": "hopper",
-                "device": "cpu",
-                "max_episode_steps": c.horizon,
-                "seed": c.seed,
-            },
-            num_envs=c.worlds,
-        )
-    ) as env:
-        run = Session(c, env, cfg.resume)
+    with (
+        execution(cfg.backend) as device,
+        closing(
+            MujocoWarpEnv(
+                {
+                    "task_name": "hopper",
+                    "device": str(device),
+                    "max_episode_steps": c.horizon,
+                    "seed": c.seed,
+                },
+                num_envs=c.worlds,
+            )
+        ) as env,
+    ):
+        run = Session(c, env, cfg.resume, device=device)
         reward = 0.0
         for _ in range(cfg.steps):
             stats = run.step()
@@ -71,14 +100,16 @@ def train(cfg: DictConfig) -> dict:
         return {
             "transitions": run.steps * c.worlds,
             "updates": run.agent.updates,
-            "run_reward_sum": reward,
-            "last": stats,
+            "run_reward_sum": float(reward),
+            "last": {
+                k: v.item() if torch.is_tensor(v) else v for k, v in stats.items()
+            },
         }
 
 
 @hydra.main(version_base=None, config_path="../configs", config_name="train")
 def main(cfg: DictConfig) -> None:
-    """Dispatch a CPU worker or run in the current process."""
+    """Dispatch a CPU worker or train directly on CPU or CUDA."""
     validate(cfg)
     if cfg.worker:
         from rlinf.scheduler import Cluster, NodePlacementStrategy

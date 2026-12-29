@@ -198,3 +198,85 @@ def test_hopper(cfg, tmp_path):
     cfg.resume, cfg.checkpoint, cfg.steps = cfg.checkpoint, None, 3
     result = train(cfg)
     assert (result["transitions"], result["updates"]) == (36, 8)
+
+
+def test_backend_validation(cfg, tmp_path):
+    cfg.backend = "cuda"
+    with pytest.raises(ValueError, match="worker=false"):
+        validate(cfg)
+    cfg.worker = False
+    cfg.backend = "unsupported"
+    with pytest.raises(ValueError, match="backend"):
+        validate(cfg)
+    cfg.backend = "cpu"
+    recipe = validate(cfg)
+    session = Session(recipe, Hopper())
+    path = tmp_path / "model.pt"
+    session.save(path)
+    state = torch.load(path, weights_only=True)
+    state["backend"] = "cuda"
+    with pytest.raises(ValueError, match="backend"):
+        session.restore(state)
+    del state["backend"]
+    session.restore(state)
+
+
+@pytest.mark.skipif(
+    os.getenv("FASTSAC_CUDA") != "1", reason="requires CUDA and MuJoCo Warp"
+)
+def test_cuda_restore(cfg, tmp_path):
+    from contextlib import closing
+
+    from rlinf.envs.sim.mujoco_warp.mujoco_warp_env import MujocoWarpEnv
+    from rlinf_fastsac.train import execution
+
+    cfg.backend = "cuda"
+    cfg.worker = False
+    cfg.checkpoint = str(tmp_path / "hopper.pt")
+    result = train(cfg)
+    assert (result["transitions"], result["updates"]) == (24, 5)
+    state = torch.load(cfg.checkpoint, weights_only=True, map_location="cpu")
+    assert state["backend"] == "cuda"
+    recipe = validate(cfg)
+    with (
+        execution(cfg.backend) as device,
+        closing(
+            MujocoWarpEnv(
+                {
+                    "task_name": "hopper",
+                    "device": str(device),
+                    "max_episode_steps": recipe.horizon,
+                    "seed": recipe.seed,
+                },
+                num_envs=recipe.worlds,
+            )
+        ) as env,
+    ):
+        run = Session(recipe, env, cfg.checkpoint, device=device)
+        assert torch.equal(run.agent.rng.get_state(), state["generator"])
+        for buf, old in zip(run.replay, state["replay"], strict=True):
+            assert buf.device == device and torch.equal(buf.cpu(), old)
+        for key, obj in run._components().items():
+            torch.testing.assert_close(
+                obj.state_dict(),
+                state["components"][key],
+                rtol=0,
+                atol=0,
+                check_device=False,
+            )
+            if isinstance(obj, torch.optim.Optimizer):
+                for moments in obj.state.values():
+                    for field in ("exp_avg", "exp_avg_sq"):
+                        assert moments[field].device == device
+            else:
+                assert all(p.device == device for p in obj.parameters())
+        for _ in range(3):
+            stats = run.step()
+            assert all(torch.isfinite(value) for value in stats.values())
+        assert (run.steps, run.agent.updates) == (9, 8)
+        for key in ("actor", "critics", "target", "temperature"):
+            now = run._components()[key].state_dict()
+            assert any(
+                not torch.equal(p.cpu(), state["components"][key][k])
+                for k, p in now.items()
+            )

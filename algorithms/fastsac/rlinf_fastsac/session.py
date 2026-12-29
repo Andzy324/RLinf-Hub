@@ -21,17 +21,22 @@ import torch
 
 from .learning import Learner, Recipe
 
+CPU = torch.device("cpu")
+
 
 class Session:
     """Train in a synchronous Hopper environment owned by the caller."""
 
-    def __init__(self, c: Recipe, env, resume: str | None = None):
+    def __init__(
+        self, c: Recipe, env, resume: str | None = None, *, device: torch.device = CPU
+    ):
         self.c, self.env = c, env
         low, high = map(torch.as_tensor, (env.action_space.low, env.action_space.high))
-        self.agent = Learner(c, env.obs_dim, low, high)
+        self.device = device
+        self.agent = Learner(c, env.obs_dim, low.to(device), high.to(device))
         self.steps = 0
         self.replay = [
-            torch.zeros(c.capacity * c.worlds, *shape)
+            torch.zeros(c.capacity * c.worlds, *shape, device=device)
             for shape in [(env.obs_dim,), low.shape, (), (), (env.obs_dim,)]
         ]
         if resume is not None:
@@ -43,17 +48,25 @@ class Session:
         if (
             x.shape != (self.c.worlds, self.env.obs_dim)
             or x.dtype != torch.float32
-            or not x.isfinite().all()
+            or x.device != self.device
         ):
             raise ValueError("Expected finite float32 Hopper states [worlds, obs_dim]")
+
+        self._finite(x)
+
+    @staticmethod
+    def _finite(x):
+        if x.is_cuda:
+            torch._assert_async(x.isfinite().all(), "Nonfinite rollout tensor")
+        elif not x.isfinite().all():
+            raise ValueError("Nonfinite rollout tensor")
 
     def step(self):
         """Bootstrap timeouts on final observations, never on reset states."""
         c = self.c
         with torch.no_grad():
             action, _ = self.agent.sample(self.obs)
-            if not action.isfinite().all():
-                raise FloatingPointError("Nonfinite policy action")
+            self._finite(action)
             obs, r, term, timeout, info = self.env.step(action)
             next_obs = obs["states"].clone()
             self._states(next_obs)
@@ -61,20 +74,31 @@ class Session:
                 any(v.shape != (c.worlds,) for v in (r, term, timeout))
                 or term.dtype != torch.bool
                 or timeout.dtype != torch.bool
-                or not r.isfinite().all()
+                or any(v.device != self.device for v in (r, term, timeout))
             ):
                 raise ValueError("Expected finite rewards and boolean flags per world")
+            self._finite(r)
             y = next_obs
             done = term | timeout
-            if done.any():
-                if not torch.equal(
-                    info.get("_final_observation", torch.zeros_like(done)), done
-                ):
-                    raise ValueError("Missing or inconsistent final observation mask")
+            mask = info.get("_final_observation")
+            if mask is None:
+                mask = torch.zeros_like(done)
+            if done.is_cuda:
+                torch._assert_async(
+                    (mask.to(self.device) == done).all(),
+                    "Invalid final observation mask",
+                )
+            elif not torch.equal(mask, done):
+                raise ValueError("Missing or inconsistent final observation mask")
+            if "final_observation" in info:
                 y = torch.where(
                     done[:, None], info["final_observation"]["states"], next_obs
                 )
                 self._states(y)
+            elif done.is_cuda:
+                torch._assert_async((~done).all(), "Missing final observation")
+            elif done.any():
+                raise ValueError("Missing final observation")
             offset = (self.steps % c.capacity) * c.worlds
             for buf, x in zip(
                 self.replay, (self.obs, action, r, c.gamma * (~term), y), strict=True
@@ -83,13 +107,15 @@ class Session:
             self.steps += 1
             self.obs = next_obs
         result = {
-            "reward": r.sum().item(),
-            "timeouts": int(timeout.sum()),
-            "terminations": int(term.sum()),
+            "reward": r.sum() if r.is_cuda else r.sum().item(),
+            "timeouts": timeout.sum() if timeout.is_cuda else int(timeout.sum()),
+            "terminations": term.sum() if term.is_cuda else int(term.sum()),
         }
         size = min(self.steps, c.capacity) * c.worlds
         if size >= max(c.warmup, c.batch):
-            indices = torch.randint(size, (c.batch,), generator=self.agent.rng)
+            indices = torch.randint(
+                size, (c.batch,), generator=self.agent.rng, device=self.device
+            )
             result.update(self.agent.update([buf[indices] for buf in self.replay]))
         return result
 
@@ -109,6 +135,7 @@ class Session:
         """Replace the previous file only after serialization succeeds."""
         state = {
             "format": "fastsac-v1",
+            "backend": self.device.type,
             "training": asdict(self.c),
             "steps": self.steps,
             "updates": self.agent.updates,
@@ -135,6 +162,8 @@ class Session:
             raise ValueError(
                 "Incompatible FastSAC checkpoint or training configuration"
             )
+        if state.get("backend", "cpu") != self.device.type:
+            raise ValueError("Incompatible checkpoint backend")
         steps = state["steps"]
         first = (max(self.c.batch, self.c.warmup) + self.c.worlds - 1) // self.c.worlds
         if (
