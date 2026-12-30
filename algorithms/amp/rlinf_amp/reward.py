@@ -18,11 +18,13 @@ import torch
 from omegaconf import DictConfig
 from torch import nn
 
+PAIR_DIM = 98
+
 
 def _check_pairs(pairs: torch.Tensor, label: str, minimum: int = 1) -> None:
-    if pairs.ndim != 2 or pairs.size(1) != 98 or len(pairs) < minimum:
+    if pairs.ndim != 2 or pairs.size(1) != PAIR_DIM or len(pairs) < minimum:
         raise ValueError(
-            f"Expected at least {minimum} finite {label} pairs of width 98, got shape {tuple(pairs.shape)}"
+            f"Expected at least {minimum} finite {label} pairs of width {PAIR_DIM}, got shape {tuple(pairs.shape)}"
         )
     if not torch.isfinite(pairs).all():
         raise ValueError(f"Expected finite {label} pairs, found non-finite entries")
@@ -33,9 +35,9 @@ class StyleDiscriminator(nn.Module):
 
     def __init__(self) -> None:
         super().__init__()
-        self.register_buffer("center", torch.zeros(98))
-        self.register_buffer("scale", torch.ones(98))
-        self.net = nn.Sequential(nn.Linear(98, 64), nn.ELU(), nn.Linear(64, 1))
+        self.register_buffer("center", torch.zeros(PAIR_DIM))
+        self.register_buffer("scale", torch.ones(PAIR_DIM))
+        self.net = nn.Sequential(nn.Linear(PAIR_DIM, 64), nn.ELU(), nn.Linear(64, 1))
 
     @torch.no_grad()
     def fit_normalizer(self, examples: torch.Tensor) -> None:
@@ -46,6 +48,7 @@ class StyleDiscriminator(nn.Module):
 
     def forward(self, samples: torch.Tensor) -> torch.Tensor:
         """Compute a discriminator logit for each pair."""
+        samples = samples.to(self.center)
         features = ((samples - self.center) / self.scale).clamp(-5, 5)
         return self.net(features).squeeze(-1)
 
@@ -63,9 +66,10 @@ def update_discriminator(
     """Fit the discriminator on equal numbers of expert and policy transitions."""
     _check_pairs(expert, "expert")
     _check_pairs(generated, "policy")
-    positive = expert[torch.randint(len(expert), (len(generated),))].requires_grad_()
+    indices = torch.randint(len(expert), (len(generated),), device=expert.device)
+    positive = expert[indices].detach().to(discriminator.center.device).requires_grad_()
     real = discriminator(positive)
-    fake = discriminator(generated)
+    fake = discriminator(generated.detach())
     gradient = torch.autograd.grad(real.sum(), positive, create_graph=True)[0]
     penalty = gradient.square().sum(-1).mean()
     loss = (
@@ -86,6 +90,10 @@ class H1StyleReward:
         from rlinf.models import get_model
 
         self.discriminator = get_model(cfg.discriminator)
+        if not isinstance(self.discriminator, StyleDiscriminator):
+            raise TypeError(
+                f"Expected {cfg.discriminator.model_type!r} to build StyleDiscriminator, got {type(self.discriminator).__name__}"
+            )
 
     @torch.no_grad()
     def get_reward(self, pairs: torch.Tensor, ended: torch.Tensor) -> torch.Tensor:
@@ -97,7 +105,11 @@ class H1StyleReward:
             raise ValueError(
                 f"Expected {len(pairs)} boolean reset flags, got {ended.dtype} with shape {tuple(ended.shape)}"
             )
-        return self.discriminator.style(pairs).masked_fill(ended, 0.0)
+        return (
+            self.discriminator.style(pairs)
+            .to(pairs)
+            .masked_fill(ended.to(pairs.device), 0.0)
+        )
 
 
 def mix_rewards(task: torch.Tensor, style: torch.Tensor, weight: float) -> torch.Tensor:
@@ -108,6 +120,6 @@ def mix_rewards(task: torch.Tensor, style: torch.Tensor, weight: float) -> torch
         )
     if not torch.isfinite(task).all() or not torch.isfinite(style).all():
         raise ValueError("Expected finite task rewards and style scores")
-    if not 0 <= weight <= 1:
+    if type(weight) not in (int, float) or not 0 <= weight <= 1:
         raise ValueError(f"Expected style weight in [0, 1], got {weight}")
     return (1 - weight) * task + weight * style

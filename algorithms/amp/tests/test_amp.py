@@ -105,8 +105,17 @@ def test_update_and_reload():
     torch.testing.assert_close(clone.style(expert), model.style(expert), atol=0, rtol=0)
 
 
+def verify_optimizer(
+    original: torch.optim.Optimizer, restored: torch.optim.Optimizer
+) -> None:
+    """Check all per-parameter moments, counters and group settings."""
+    expected, actual = original.state_dict(), restored.state_dict()
+    if not expected["state"] or expected["param_groups"] != actual["param_groups"]:
+        raise RuntimeError("Missing optimizer state or changed parameter groups")
+    torch.testing.assert_close(actual["state"], expected["state"], rtol=0, atol=0)
+
+
 def test_corrupt_optimizer_moment():
-    from rlinf_amp.train import verify_optimizer
 
     param = torch.nn.Parameter(torch.ones(2))
     opt = torch.optim.Adam([param])
@@ -142,17 +151,47 @@ def test_bad_policy_pairs(bad):
 )
 def test_real_ppo(tmp_path):
     import ray
-    from rlinf_amp.train import train
+    from loco_mujoco_hub import train as h1
+    from rlinf_amp.reward import H1StyleReward
+    from rlinf_amp.train import discriminator_optimizer, train
+    from rsl_rl.runners import OnPolicyRunner
 
     cfg = OmegaConf.load(CONFIG)
     cfg.output_dir = str(tmp_path)
     try:
-        train(cfg)
+        algo, discriminator, optimizer, env, expert = train(cfg)
+        config = Path(h1.__file__).resolve().parents[1] / "configs/unitreeh1_walk.yaml"
+        checkpoint = torch.load(
+            tmp_path / "checkpoint.pt", map_location="cpu", weights_only=True
+        )
+        again = OnPolicyRunner(
+            env,
+            OmegaConf.to_container(OmegaConf.load(config).ppo, resolve=True),
+            device="cpu",
+        ).alg
+        again.load(checkpoint["ppo"], load_cfg=None, strict=True)
+        restored = H1StyleReward(cfg).discriminator
+        restored.load_state_dict(checkpoint["discriminator"])
+        restored_optimizer = discriminator_optimizer(restored, cfg.discriminator_lr)
+        restored_optimizer.load_state_dict(checkpoint["discriminator_optimizer"])
+        verify_optimizer(optimizer, restored_optimizer)
+        verify_optimizer(algo.optimizer, again.optimizer)
+        for original, loaded in (
+            (algo.actor, again.actor),
+            (algo.critic, again.critic),
+            (discriminator, restored),
+        ):
+            torch.testing.assert_close(
+                loaded.state_dict(), original.state_dict(), rtol=0, atol=0
+            )
+        with torch.no_grad():
+            torch.testing.assert_close(
+                restored.style(expert), discriminator.style(expert), rtol=0, atol=0
+            )
     finally:
         ray.shutdown()
     result = json.loads((tmp_path / "result.json").read_text())
     assert result["ppo_steps"] == 24
-    assert result["fresh_checkpoint_reload_exact"]
     assert all(v > 0 for v in result["parameter_l2_change"].values())
     assert 0 < result["style_reward_mean"] <= 1
 
@@ -175,3 +214,56 @@ def test_bad_reference_and_reward_pairs(reward, pairs):
 def test_invalid_style_reward(style, weight):
     with pytest.raises(ValueError, match="style"):
         mix_rewards(torch.zeros_like(style), style, weight)
+
+
+@pytest.mark.parametrize("precision", ["bf16", "fp16"])
+def test_precision_and_input_isolation(reward, precision):
+    from rlinf_amp.reward import H1StyleReward
+
+    cfg = OmegaConf.load(CONFIG)
+    cfg.discriminator.precision = precision
+    obj = H1StyleReward(cfg)
+    model = obj.discriminator
+    x = torch.randn(8, 98, requires_grad=True)
+    y = torch.randn(8, 98, requires_grad=True)
+    model.fit_normalizer(x)
+    scores = obj.get_reward(y, torch.zeros(8, dtype=torch.bool))
+    assert scores.dtype == y.dtype and torch.isfinite(scores).all()
+    from rlinf_amp.train import discriminator_optimizer
+
+    update_discriminator(
+        model, discriminator_optimizer(model, cfg.discriminator_lr), x, y
+    )
+    assert torch.isfinite(model.style(x)).all()
+    assert x.grad is None and y.grad is None
+
+
+def test_repair_registries(reward, monkeypatch):
+    from rlinf.algorithms.rewards import reward_registry
+    from rlinf.models import _MODEL_REGISTRY, EMBODIED_MODEL, SupportedModel
+
+    assert SupportedModel("amp_h1") not in EMBODIED_MODEL
+    for registry in (_MODEL_REGISTRY, reward_registry):
+        original = registry["amp_h1"]
+        monkeypatch.delitem(registry, "amp_h1")
+        rlinf_amp.register()
+        assert registry["amp_h1"] is original
+        monkeypatch.setitem(registry, "amp_h1", object())
+        with pytest.raises(ValueError, match="Conflicting"):
+            rlinf_amp.register()
+        registry["amp_h1"] = original
+
+
+def test_invalid_model_and_weight(reward):
+    from rlinf_amp.reward import H1StyleReward
+    from rlinf_amp.train import train
+
+    cfg = OmegaConf.load(CONFIG)
+    cfg.discriminator.model_type = "unknown"
+    with pytest.raises(TypeError, match="StyleDiscriminator"):
+        H1StyleReward(cfg)
+    cfg.style_weight = True
+    with pytest.raises(ValueError, match="style_weight"):
+        train(cfg)
+    with pytest.raises(ValueError, match="weight"):
+        mix_rewards(torch.ones(1), torch.ones(1), True)

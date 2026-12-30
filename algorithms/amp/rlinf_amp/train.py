@@ -42,11 +42,9 @@ def load_expert() -> torch.Tensor:
             revision="75479db3e07a86a4477982ca8a706b8a45828974",
         )
     )
-    if (
-        hashlib.sha256(path.read_bytes()).hexdigest()
-        != "144ffaf90969cffed8391fbc36a4ae43784e6a5df2f997bab039494cf73c068e"
-    ):
-        raise ValueError("Unexpected UnitreeH1 walk file")
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    if digest != "144ffaf90969cffed8391fbc36a4ae43784e6a5df2f997bab039494cf73c068e":
+        raise ValueError(f"Unexpected UnitreeH1 walk file SHA-256: {digest}")
     frames = 256
     with (
         tempfile.TemporaryDirectory() as directory,
@@ -75,22 +73,20 @@ def load_expert() -> torch.Tensor:
 
 
 def weights(module: torch.nn.Module) -> torch.Tensor:
-    """Flatten model parameters for update and reload comparisons."""
+    """Flatten model parameters for update comparisons."""
     return torch.cat([param.detach().flatten() for param in module.parameters()])
 
 
-def verify_optimizer(
-    original: torch.optim.Optimizer, restored: torch.optim.Optimizer
-) -> None:
-    """Check all per-parameter moments, counters and group settings."""
-    expected, actual = original.state_dict(), restored.state_dict()
-    if not expected["state"] or expected["param_groups"] != actual["param_groups"]:
-        raise RuntimeError("Missing optimizer state or changed parameter groups")
-    torch.testing.assert_close(actual["state"], expected["state"], rtol=0, atol=0)
+def discriminator_optimizer(model: torch.nn.Module, lr: float) -> torch.optim.Adam:
+    """Keep the Adam denominator nonzero when moments use half precision."""
+    dtype = next(model.parameters()).dtype
+    return torch.optim.Adam(
+        model.parameters(), lr=lr, eps=max(1e-8, torch.finfo(dtype).tiny)
+    )
 
 
-def train(args: DictConfig) -> None:
-    """Run CPU PPO and verify the saved models and optimizers."""
+def train(args: DictConfig) -> tuple:
+    """Run CPU PPO and return the trained components for evaluation."""
     from loco_mujoco_hub import train as h1
     from rlinf.algorithms.rewards import get_rule_based_reward_class
     from rsl_rl.runners import OnPolicyRunner
@@ -101,6 +97,7 @@ def train(args: DictConfig) -> None:
     if (
         type(args.iterations) is not int
         or args.iterations < 1
+        or type(args.style_weight) not in (int, float)
         or not 0 <= args.style_weight <= 1
     ):
         raise ValueError(
@@ -120,7 +117,7 @@ def train(args: DictConfig) -> None:
     reward = reward_cls(args)
     discriminator = reward.discriminator
     discriminator.fit_normalizer(expert)
-    optimizer = torch.optim.Adam(discriminator.parameters(), lr=3e-4)
+    optimizer = discriminator_optimizer(discriminator, args.discriminator_lr)
     before = {
         name: weights(model)
         for name, model in [
@@ -167,6 +164,12 @@ def train(args: DictConfig) -> None:
                 obs = nxt
             algo.compute_returns(obs)
         metrics = algo.update()
+        if not all(np.isfinite(v) for v in metrics.values()):
+            raise FloatingPointError(f"Non-finite PPO metrics: {metrics}")
+        if not all(0 <= value <= 1 for value in style_rewards):
+            raise FloatingPointError(
+                f"Expected finite style rewards in [0, 1], got {style_rewards}"
+            )
     changes = {
         name: (weights(model) - before[name]).norm().item()
         for name, model in [
@@ -177,10 +180,6 @@ def train(args: DictConfig) -> None:
     }
     if not all(np.isfinite(v) and v > 0 for v in changes.values()):
         raise RuntimeError(f"Expected finite, nonzero model updates, got {changes}")
-    if not all(np.isfinite(v) for v in metrics.values()):
-        raise FloatingPointError(f"Non-finite PPO metrics: {metrics}")
-    if not all(0 <= value <= 1 for value in style_rewards):
-        raise FloatingPointError("Expected finite style rewards in [0, 1]")
     result = {
         "iterations": args.iterations,
         "seed": args.seed,
@@ -206,34 +205,9 @@ def train(args: DictConfig) -> None:
         },
         output / "checkpoint.pt",
     )
-    checkpoint = torch.load(
-        output / "checkpoint.pt", map_location="cpu", weights_only=True
-    )
-    again = OnPolicyRunner(
-        env,
-        OmegaConf.to_container(OmegaConf.load(config).ppo, resolve=True),
-        device="cpu",
-    ).alg
-    again.load(checkpoint["ppo"], load_cfg=None, strict=True)
-    restored = reward_cls(args).discriminator
-    restored.load_state_dict(checkpoint["discriminator"])
-    restored_optimizer = torch.optim.Adam(restored.parameters(), lr=3e-4)
-    restored_optimizer.load_state_dict(checkpoint["discriminator_optimizer"])
-    verify_optimizer(optimizer, restored_optimizer)
-    verify_optimizer(algo.optimizer, again.optimizer)
-    for original, loaded in (
-        (algo.actor, again.actor),
-        (algo.critic, again.critic),
-        (discriminator, restored),
-    ):
-        torch.testing.assert_close(weights(loaded), weights(original), rtol=0, atol=0)
-    with torch.no_grad():
-        torch.testing.assert_close(
-            restored.style(expert), discriminator.style(expert), rtol=0, atol=0
-        )
-    result["fresh_checkpoint_reload_exact"] = True
     sys.stdout.write(json.dumps(result) + "\n")
     (output / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+    return algo, discriminator, optimizer, env, expert
 
 
 @hydra.main(version_base="1.3", config_path="../configs", config_name="h1")

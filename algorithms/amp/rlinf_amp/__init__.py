@@ -14,7 +14,7 @@
 
 """RLinf extension for the H1 transition discriminator."""
 
-from functools import cache
+__all__ = ["register"]
 
 
 def _build_discriminator(cfg, torch_dtype):
@@ -23,13 +23,18 @@ def _build_discriminator(cfg, torch_dtype):
     return StyleDiscriminator().to(dtype=torch_dtype)
 
 
-@cache
 def register() -> None:
     """Expose the reward and discriminator to RLinf in each process."""
-    from rlinf.algorithms.rewards import register_reward
-    from rlinf.models import register_model
+    from rlinf.algorithms.rewards import register_reward, reward_registry
+    from rlinf.models import _MODEL_REGISTRY, register_model
 
     from .reward import H1StyleReward
 
-    register_model("amp_h1", _build_discriminator)
-    register_reward("amp_h1", H1StyleReward)
+    name = "amp_h1"
+    if _MODEL_REGISTRY.get(name, _build_discriminator) is not _build_discriminator:
+        raise ValueError(f"Conflicting model registration for {name}")
+    if reward_registry.get(name, H1StyleReward) is not H1StyleReward:
+        raise ValueError(f"Conflicting reward registration for {name}")
+    register_model(name, _build_discriminator, category="reward", force=True)
+    if name not in reward_registry:
+        register_reward(name, H1StyleReward)
