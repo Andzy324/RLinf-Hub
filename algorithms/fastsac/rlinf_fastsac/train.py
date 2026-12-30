@@ -14,7 +14,9 @@
 """Train a distributional stochastic policy on Hopper."""
 
 import logging
+from collections.abc import Iterator
 from contextlib import closing, contextmanager
+from dataclasses import fields
 from pathlib import Path
 
 import hydra
@@ -34,15 +36,20 @@ def validate(cfg: DictConfig) -> Recipe:
         or type(cfg.worker) is not bool
     ):
         raise ValueError(
-            "Expected backend, worker, steps, training, checkpoint and resume"
+            f"Expected backend, worker, steps, training, checkpoint and resume, got {cfg!r}"
         )
     if cfg.backend not in ("cpu", "cuda") or (cfg.backend == "cuda" and cfg.worker):
-        raise ValueError("Use backend=cpu or backend=cuda worker=false")
+        raise ValueError(
+            f"Use backend=cpu or backend=cuda worker=false, got {cfg.backend=}, {cfg.worker=}"
+        )
     if type(cfg.steps) is not int or cfg.steps < 1:
-        raise ValueError("Expected positive integer steps")
+        raise ValueError(f"Expected positive integer steps, got {cfg.steps!r}")
     for path in (cfg.checkpoint, cfg.resume):
         if path is not None and (not isinstance(path, str) or not path.strip()):
-            raise ValueError("Expected a path or null")
+            raise ValueError(f"Expected a path or null, got {path!r}")
+    keys = {f.name for f in fields(Recipe)}
+    if not isinstance(cfg.training, DictConfig) or set(cfg.training) != keys:
+        raise ValueError(f"Expected training keys {sorted(keys)}, got {cfg.training!r}")
     recipe = Recipe(**cfg.training)
     load_user_extension_module()
     checked_loss()
@@ -50,19 +57,23 @@ def validate(cfg: DictConfig) -> Recipe:
 
 
 @contextmanager
-def execution(backend):
+def execution(backend: str) -> Iterator[torch.device]:
     """Run Torch and Warp on the same stream for the direct CUDA recipe."""
     if backend == "cpu":
         yield torch.device("cpu")
         return
     platform = torch.get_device_module("cuda")
     if backend != "cuda" or not platform.is_available() or platform.device_count() != 1:
-        raise RuntimeError("The direct CUDA recipe requires one visible CUDA device")
+        raise RuntimeError(
+            f"The direct CUDA recipe requires one visible CUDA device, got {backend=}, count={platform.device_count()}"
+        )
     import warp as wp
 
     wp.init()
     if wp.get_cuda_device_count() != 1:
-        raise RuntimeError("Expected one CUDA device visible to Warp")
+        raise RuntimeError(
+            f"Expected one CUDA device visible to Warp, got {wp.get_cuda_device_count()}"
+        )
     device = torch.device("cuda", platform.current_device())
     stream = platform.current_stream(device)
     with wp.ScopedStream(wp.stream_from_torch(stream)):
@@ -70,25 +81,28 @@ def execution(backend):
         stream.synchronize()
 
 
+def environment(device: torch.device, seed: int, worlds: int, horizon: int):
+    """Build the same Hopper environment for training and evaluation."""
+    from rlinf.envs.sim.mujoco_warp.mujoco_warp_env import MujocoWarpEnv
+
+    return MujocoWarpEnv(
+        {
+            "task_name": "hopper",
+            "device": str(device),
+            "max_episode_steps": horizon,
+            "seed": seed,
+        },
+        num_envs=worlds,
+    )
+
+
 def train(cfg: DictConfig) -> dict:
     """Run additional vector steps, resuming into fresh worlds if requested."""
     c = validate(cfg)
 
-    from rlinf.envs.sim.mujoco_warp.mujoco_warp_env import MujocoWarpEnv
-
     with (
         execution(cfg.backend) as device,
-        closing(
-            MujocoWarpEnv(
-                {
-                    "task_name": "hopper",
-                    "device": str(device),
-                    "max_episode_steps": c.horizon,
-                    "seed": c.seed,
-                },
-                num_envs=c.worlds,
-            )
-        ) as env,
+        closing(environment(device, c.seed, c.worlds, c.horizon)) as env,
     ):
         run = Session(c, env, cfg.resume, device=device)
         reward = 0.0

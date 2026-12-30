@@ -20,19 +20,16 @@ from contextlib import closing
 from pathlib import Path
 
 import numpy as np
-import rlinf_fasttd3
 import torch
 from omegaconf import OmegaConf
-from rlinf.envs.sim.mujoco_warp.mujoco_warp_env import MujocoWarpEnv
-from rlinf_fasttd3.device import execution as td3_execution
-from rlinf_fasttd3.learning import Settings
-from rlinf_fasttd3.session import Session as TD3Session
 
+# isort: split
 import rlinf_fastsac
 from rlinf_fastsac.learning import Recipe
 from rlinf_fastsac.session import Session
-from rlinf_fastsac.train import execution
+from rlinf_fastsac.train import environment, execution
 
+ROOT = Path(__file__).resolve().parents[2]
 SEEDS = (917, 918, 919)
 COMMON = {
     "worlds": 32,
@@ -46,24 +43,11 @@ COMMON = {
     "upper": 120.0,
     "lr": 0.0003,
     "gamma": 0.99,
-    "tau": 0.005,
 }
 
 
-def environment(device, seed, worlds):
-    return MujocoWarpEnv(
-        {
-            "task_name": "hopper",
-            "device": str(device),
-            "max_episode_steps": COMMON["horizon"],
-            "seed": seed,
-        },
-        num_envs=worlds,
-    )
-
-
 @torch.no_grad()
-def evaluate(agent, env, sac):
+def evaluate(agent, env, sac: bool) -> tuple[torch.Tensor, list[float], list[int]]:
     """Count only the first episode in each of 16 fixed reset states."""
     x = env.reset(reset_state_ids=np.arange(10000, 10016))[0]["states"]
     initial = x.clone()
@@ -84,19 +68,29 @@ def evaluate(agent, env, sac):
     return initial.cpu(), total.tolist(), lengths.tolist()
 
 
-def benchmark(name, seed, out, initial):
+def benchmark(
+    name: str, seed: int, out: Path, initial: torch.Tensor | None
+) -> torch.Tensor:
     sac = name == "fastsac"
-    config = OmegaConf.load(f"algorithms/{name}/configs/train.yaml").training
+    config = OmegaConf.load(ROOT / name / "configs/train.yaml").training
     config.update(COMMON)
     config.seed = seed
-    cfg = (Recipe if sac else Settings)(**config)
-    context = execution if sac else td3_execution
+    if sac:
+        cfg, context, session_cls = Recipe(**config), execution, Session
+    else:
+        import rlinf_fasttd3
+        from rlinf_fasttd3.device import execution as td3_execution
+        from rlinf_fasttd3.learning import Settings
+        from rlinf_fasttd3.session import Session as TD3Session
+
+        rlinf_fasttd3.register()
+        cfg, context, session_cls = Settings(**config), td3_execution, TD3Session
     with (
         context("cuda") as device,
-        closing(environment(device, seed, cfg.worlds)) as env,
-        closing(environment(device, 4242, 16)) as evaluation,
+        closing(environment(device, seed, cfg.worlds, cfg.horizon)) as env,
+        closing(environment(device, 4242, 16, cfg.horizon)) as evaluation,
     ):
-        session = (Session if sac else TD3Session)(cfg, env, device=device)
+        session = session_cls(cfg, env, device=device)
         sync = torch.get_device_module("cuda").synchronize
         path = out / f"{name}-{seed}.jsonl"
         elapsed = 0.0
@@ -135,13 +129,12 @@ def benchmark(name, seed, out, initial):
     return initial
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
     out = parser.parse_args().output
     out.mkdir(parents=True, exist_ok=True)
     rlinf_fastsac.register()
-    rlinf_fasttd3.register()
     initial = None
     for i, seed in enumerate(SEEDS):
         for name in ("fasttd3", "fastsac") if i % 2 else ("fastsac", "fasttd3"):

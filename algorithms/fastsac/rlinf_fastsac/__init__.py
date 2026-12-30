@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -24,30 +25,44 @@ _registered = None
 
 
 def actor_loss(
-    *, twin_q_values: Tensor, log_prob: Tensor, alpha: Tensor
+    *,
+    twin_q_values: Tensor | None = None,
+    log_prob: Tensor | None = None,
+    alpha: Tensor | None = None,
+    **kwargs,
 ) -> tuple[Tensor, dict]:
     """Average over critics before taking the policy expectation."""
+    if kwargs or twin_q_values is None or log_prob is None or alpha is None:
+        raise NotImplementedError(
+            f"FastSAC needs twin_q_values, log_prob and alpha. Unsupported keys: {sorted(kwargs)}"
+        )
     if (
         log_prob.ndim != 1
         or not log_prob.numel()
         or twin_q_values.shape != (2, log_prob.numel())
     ):
-        raise ValueError("Expected twin_q_values [2, batch] and log_prob [batch]")
+        raise ValueError(
+            f"Expected twin_q_values [2, batch] and log_prob [batch], got {twin_q_values.shape} and {log_prob.shape}"
+        )
     if alpha.ndim:
-        raise ValueError("Expected scalar temperature")
+        raise ValueError(f"Expected scalar temperature, got {alpha.shape}")
     if alpha.is_cuda:
         import torch
 
         torch._assert_async(alpha.isfinite() & (alpha > 0), "Invalid temperature")
     elif not alpha.isfinite() or alpha <= 0:
-        raise ValueError("Expected a finite positive scalar temperature")
+        raise ValueError(
+            f"Expected a finite positive scalar temperature, got {alpha.item()}"
+        )
     loss = (alpha.detach() * log_prob - twin_q_values.mean(0)).mean()
-    if not loss.is_cuda and not loss.isfinite():
+    if loss.is_cuda:
+        torch._assert_async(loss.isfinite(), "Nonfinite actor loss")
+    elif not loss.isfinite():
         raise FloatingPointError("Nonfinite actor loss")
     return loss, {"actor_loss": loss.detach() if loss.is_cuda else loss.item()}
 
 
-def checked_loss():
+def checked_loss() -> Callable:
     """Reject missing registration and collisions in either process."""
     from rlinf.algorithms.registry import get_policy_loss
 

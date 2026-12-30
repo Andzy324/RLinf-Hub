@@ -15,7 +15,8 @@
 
 import math
 from copy import deepcopy
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
+from typing import get_type_hints
 
 import torch
 from torch import Tensor, nn
@@ -45,24 +46,39 @@ class Recipe:
     entropy_ratio: float
 
     def __post_init__(self):
-        for f in fields(self):
-            value = getattr(self, f.name)
-            if f.type is int:
-                if type(value) is not int or value < (0 if f.name == "seed" else 1):
-                    raise ValueError(f"Invalid integer {f.name}={value!r}")
+        for name, kind in get_type_hints(type(self)).items():
+            value = getattr(self, name)
+            if kind is int:
+                if type(value) is not int or value < (0 if name == "seed" else 1):
+                    raise ValueError(f"Invalid integer {name}={value!r}")
             elif type(value) not in (int, float) or not math.isfinite(value):
-                raise ValueError(f"Expected finite {f.name}")
+                raise ValueError(f"Expected finite {name}, got {value!r}")
         if self.atoms < 2 or self.lower >= self.upper:
-            raise ValueError("Invalid categorical support")
+            raise ValueError(
+                f"Invalid categorical support, got {self.atoms=}, {self.lower=}, {self.upper=}"
+            )
         if not (0 < self.gamma <= 1 and 0 < self.tau <= 1):
-            raise ValueError("Expected gamma and tau in (0, 1]")
+            raise ValueError(
+                f"Expected gamma and tau in (0, 1], got {self.gamma=}, {self.tau=}"
+            )
         if max(self.warmup, self.batch) > self.capacity * self.worlds:
-            raise ValueError("Replay capacity below batch or warmup")
+            raise ValueError(
+                f"Replay capacity below batch or warmup, got {self.capacity=}, {self.worlds=}, {self.batch=}, {self.warmup=}"
+            )
         if min(self.lr, self.initial_alpha, self.entropy_ratio) <= 0:
-            raise ValueError("Expected positive lr, initial_alpha and entropy_ratio")
+            raise ValueError(
+                f"Expected positive lr, initial_alpha and entropy_ratio, got {self.lr=}, {self.initial_alpha=}, {self.entropy_ratio=}"
+            )
 
 
-def soft_targets(logits, support, reward, discount, log_prob, alpha):
+def soft_targets(
+    logits: Tensor,
+    support: Tensor,
+    reward: Tensor,
+    discount: Tensor,
+    log_prob: Tensor,
+    alpha: Tensor,
+) -> Tensor:
     """Keep separate categorical targets. Replay zeros discount on termination."""
     shifted = reward - discount * alpha * log_prob
     z = shifted[:, None] + discount[:, None] * support
@@ -83,8 +99,22 @@ class Learner:
     """Use one checkpointed generator for exploration, replay and policy updates."""
 
     def __init__(self, c: Recipe, obs: int, low: Tensor, high: Tensor):
+        from rlinf.models.embodiment.modules.entropy_tunning import EntropyTemperature
+
+        if (
+            type(obs) is not int
+            or obs < 1
+            or low.ndim != 1
+            or low.shape != high.shape
+            or not low.numel()
+        ):
+            raise ValueError(
+                f"Expected positive obs and nonempty matching vectors, got {obs=}, {low.shape=}, {high.shape=}"
+            )
         if low.device != high.device or not (low == -1).all() or not (high == 1).all():
-            raise ValueError("Expected colocated action bounds [-1, 1]")
+            raise ValueError(
+                f"Expected colocated action bounds [-1, 1], got {low} and {high}"
+            )
         self.c = c
         self.loss = checked_loss()
         self.rng = torch.Generator(device=low.device).manual_seed(c.seed + 1)
@@ -108,19 +138,15 @@ class Learner:
         self.actor.to(low.device)
         self.q.to(low.device)
         self.target = deepcopy(self.q).requires_grad_(False)
-        self.temperature = nn.ParameterDict(
-            {
-                "log_alpha": nn.Parameter(
-                    torch.tensor(math.log(c.initial_alpha), device=low.device)
-                )
-            }
+        self.temperature = EntropyTemperature(
+            initial_alpha=c.initial_alpha, alpha_type="exp", device=low.device
         )
         self.policy = torch.optim.Adam(self.actor.parameters(), lr=c.lr)
         self.critic = torch.optim.Adam(self.q.parameters(), lr=c.lr)
         self.tuner = torch.optim.Adam(self.temperature.parameters(), lr=c.lr)
         self.updates = 0
 
-    def sample(self, obs):
+    def sample(self, obs: Tensor) -> tuple[Tensor, Tensor]:
         """Reparameterize a diagonal Gaussian and include the tanh Jacobian."""
         mean, raw = self.actor(obs).chunk(2, dim=-1)
         log_std = -1.5 + 3.5 * raw.tanh()
@@ -131,12 +157,14 @@ class Learner:
         return z.tanh(), (normal - jacobian).sum(-1)
 
     @staticmethod
-    def logits(nets, obs, actions):
+    def logits(nets: nn.ModuleList, obs: Tensor, actions: Tensor) -> Tensor:
         inputs = torch.cat((obs, actions), dim=-1)
         return torch.stack([head(inputs) for head in nets])
 
     @staticmethod
-    def optimize(optimizer, module, loss):
+    def optimize(
+        optimizer: torch.optim.Optimizer, module: nn.Module, loss: Tensor
+    ) -> None:
         if loss.is_cuda:
             torch._assert_async(loss.isfinite(), "Nonfinite training loss")
         elif not loss.isfinite():
@@ -152,10 +180,10 @@ class Learner:
             )
         optimizer.step()
 
-    def update(self, batch):
+    def update(self, batch: list[Tensor]) -> dict:
         """Update both critics, entropy temperature, actor and target critics."""
         x, a, r, discount, y = batch
-        alpha = self.temperature["log_alpha"].exp()
+        alpha = self.temperature.compute_alpha()
         with torch.no_grad():
             b, log_prob = self.sample(y)
             targets = soft_targets(
@@ -169,13 +197,13 @@ class Learner:
         prediction = self.logits(self.q, x, a).log_softmax(-1)
         critic_loss = -(targets * prediction).sum(-1).mean(1).sum()
         self.optimize(self.critic, self.q, critic_loss)
-        alpha_loss = -(alpha * (log_prob + self.target_entropy)).mean()
-        self.optimize(self.tuner, self.temperature, alpha_loss)
         action, log_prob = self.sample(x)
+        alpha_loss = -(alpha * (log_prob.detach() + self.target_entropy)).mean()
+        self.optimize(self.tuner, self.temperature, alpha_loss)
         self.q.requires_grad_(False)
         try:
             values = self.logits(self.q, x, action).softmax(-1) @ self.support
-            alpha = self.temperature["log_alpha"].detach().exp()
+            alpha = self.temperature.compute_alpha().detach()
             loss, stats = self.loss(
                 twin_q_values=values, log_prob=log_prob, alpha=alpha
             )

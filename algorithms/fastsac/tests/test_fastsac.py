@@ -23,6 +23,8 @@ import pytest
 import torch
 from hydra import compose, initialize_config_dir
 from rlinf.algorithms.registry import LOSS_REGISTRY, get_policy_loss
+
+# isort: split
 from rlinf_fastsac import checked_loss, register
 from rlinf_fastsac.learning import Learner, soft_targets
 from rlinf_fastsac.session import Session
@@ -138,7 +140,7 @@ def test_timeout_and_resume(cfg, tmp_path):
         for p in (
             next(run.agent.actor.parameters()),
             next(run.agent.q.parameters()),
-            run.agent.temperature["log_alpha"],
+            run.agent.temperature.base_alpha,
         )
     ]
     assert "actor_loss" not in run.step()
@@ -155,7 +157,7 @@ def test_timeout_and_resume(cfg, tmp_path):
         (
             next(run.agent.actor.parameters()),
             next(run.agent.q.parameters()),
-            run.agent.temperature["log_alpha"],
+            run.agent.temperature.base_alpha,
         ),
         strict=True,
     ):
@@ -280,3 +282,112 @@ def test_cuda_restore(cfg, tmp_path):
                 not torch.equal(p.cpu(), state["components"][key][k])
                 for k, p in now.items()
             )
+
+
+def test_temperature_uses_current_states(cfg, monkeypatch):
+    agent = Session(validate(cfg), Hopper()).agent
+    current = torch.zeros(4, 2)
+    future = torch.ones_like(current)
+    sample = agent.sample
+
+    def controlled(obs):
+        action, lp = sample(obs)
+        return action, lp * 0 + (3.0 if obs is future else -2.0)
+
+    monkeypatch.setattr(agent, "sample", controlled)
+    stats = agent.update(
+        [current, torch.zeros(4, 1), torch.ones(4), torch.zeros(4), future]
+    )
+    assert stats["alpha_loss"] == pytest.approx(0.3)
+    assert stats["alpha"] < 0.1
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("worker", 1),
+        ("steps", False),
+        ("steps", 0),
+        ("checkpoint", " "),
+        ("resume", 2),
+        ("training", []),
+        ("training", {"seed": 1}),
+    ],
+)
+def test_bad_entry_config(cfg, key, value):
+    from omegaconf import OmegaConf
+
+    plain = OmegaConf.create(OmegaConf.to_container(cfg))
+    plain[key] = value
+    with pytest.raises(ValueError):
+        validate(plain)
+
+
+def test_worker_and_loss_contract(cfg):
+    from rlinf_fastsac.worker import FastSACWorker
+
+    validate(cfg)
+    cfg.backend = "cuda"
+    with pytest.raises(ValueError, match="backend=cpu"):
+        FastSACWorker.fit(None, cfg)
+    with pytest.raises(NotImplementedError):
+        checked_loss()(logprobs=torch.zeros(1))
+
+
+@pytest.mark.parametrize(
+    "mask",
+    [
+        None,
+        torch.ones(1, dtype=torch.bool),
+        torch.ones(4, 1, dtype=torch.bool),
+        torch.ones(4),
+        torch.zeros(4, dtype=torch.bool),
+        "no_states",
+    ],
+)
+def test_invalid_final_observation(cfg, mask):
+    class BadHopper(Hopper):
+        def step(self, action):
+            result = super().step(action)
+            info = result[-1]
+            if mask is None:
+                del info["_final_observation"]
+            elif isinstance(mask, str):
+                del info["final_observation"]
+            else:
+                info["_final_observation"] = mask
+            return result
+
+    with pytest.raises(ValueError, match="final observation"):
+        Session(validate(cfg), BadHopper()).step()
+
+
+def test_restore_transaction(cfg, tmp_path):
+    run = Session(validate(cfg), Hopper())
+    run.step()
+    path = tmp_path / "model.pt"
+    run.save(path)
+    state = torch.load(path, weights_only=True)
+    state["replay"][0].fill_(9)
+    original = run.replay[0].clone()
+    state["replay"][-1][0, 0] = torch.nan
+    with pytest.raises(ValueError, match="replay"):
+        run.restore(state)
+    assert torch.equal(original, run.replay[0])
+    state["replay"][-1].zero_()
+    del state["components"]["target"]
+    with pytest.raises(KeyError):
+        run.restore(state)
+    assert torch.equal(original, run.replay[0])
+
+
+def test_bounds(cfg):
+    recipe = validate(cfg)
+    for obs, low, high in [
+        (0, [-1], [1]),
+        (2, [], []),
+        (2, [-1], [1, 1]),
+        (2, [[-1]], [[1]]),
+    ]:
+        with pytest.raises(ValueError):
+            Learner(recipe, obs, torch.tensor(low), torch.tensor(high))

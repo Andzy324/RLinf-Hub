@@ -13,6 +13,7 @@
 # limitations under the License.
 """Vectorized one-step replay and fresh-world checkpoint resume."""
 
+from copy import deepcopy
 from dataclasses import asdict
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -50,7 +51,9 @@ class Session:
             or x.dtype != torch.float32
             or x.device != self.device
         ):
-            raise ValueError("Expected finite float32 Hopper states [worlds, obs_dim]")
+            raise ValueError(
+                f"Expected finite float32 Hopper states [worlds, obs_dim] on {self.device}, got {x.shape} {x.dtype} on {x.device}"
+            )
 
         self._finite(x)
 
@@ -61,7 +64,7 @@ class Session:
         elif not x.isfinite().all():
             raise ValueError("Nonfinite rollout tensor")
 
-    def step(self):
+    def step(self) -> dict:
         """Bootstrap timeouts on final observations, never on reset states."""
         c = self.c
         with torch.no_grad():
@@ -76,13 +79,23 @@ class Session:
                 or timeout.dtype != torch.bool
                 or any(v.device != self.device for v in (r, term, timeout))
             ):
-                raise ValueError("Expected finite rewards and boolean flags per world")
+                raise ValueError(
+                    f"Expected rewards and boolean flags per world on {self.device}, got {[(t.shape, t.dtype, t.device) for t in (r, term, timeout)]}"
+                )
             self._finite(r)
             y = next_obs
             done = term | timeout
             mask = info.get("_final_observation")
             if mask is None:
                 mask = torch.zeros_like(done)
+            if (
+                not isinstance(mask, torch.Tensor)
+                or mask.shape != done.shape
+                or mask.dtype != torch.bool
+            ):
+                raise ValueError(
+                    f"Expected boolean final observation mask {done.shape}, got {getattr(mask, 'shape', None)} {getattr(mask, 'dtype', None)}"
+                )
             if done.is_cuda:
                 torch._assert_async(
                     (mask.to(self.device) == done).all(),
@@ -91,10 +104,10 @@ class Session:
             elif not torch.equal(mask, done):
                 raise ValueError("Missing or inconsistent final observation mask")
             if "final_observation" in info:
+                self._states(info["final_observation"]["states"])
                 y = torch.where(
                     done[:, None], info["final_observation"]["states"], next_obs
                 )
-                self._states(y)
             elif done.is_cuda:
                 torch._assert_async((~done).all(), "Missing final observation")
             elif done.any():
@@ -119,8 +132,8 @@ class Session:
             result.update(self.agent.update([buf[indices] for buf in self.replay]))
         return result
 
-    def _components(self):
-        a = self.agent
+    def _components(self, agent: Learner | None = None) -> dict:
+        a = agent or self.agent
         return {
             "actor": a.actor,
             "critics": a.q,
@@ -131,7 +144,7 @@ class Session:
             "temperature_optimizer": a.tuner,
         }
 
-    def save(self, path: Path):
+    def save(self, path: Path) -> None:
         """Replace the previous file only after serialization succeeds."""
         state = {
             "format": "fastsac-v1",
@@ -154,7 +167,7 @@ class Session:
             finally:
                 tmp.unlink(missing_ok=True)
 
-    def restore(self, state):
+    def restore(self, state: dict) -> None:
         """Restore the learner and replay before sampling a fresh reset."""
         if state.get("format") != "fastsac-v1" or state.get("training") != asdict(
             self.c
@@ -163,7 +176,9 @@ class Session:
                 "Incompatible FastSAC checkpoint or training configuration"
             )
         if state.get("backend", "cpu") != self.device.type:
-            raise ValueError("Incompatible checkpoint backend")
+            raise ValueError(
+                f"Incompatible checkpoint backend {state.get('backend')!r}, expected {self.device.type}"
+            )
         steps = state["steps"]
         first = (max(self.c.batch, self.c.warmup) + self.c.worlds - 1) // self.c.worlds
         if (
@@ -171,17 +186,42 @@ class Session:
             or steps < 0
             or state["updates"] != max(0, steps - first + 1)
         ):
-            raise ValueError("Inconsistent checkpoint counters")
-        for dest, src in zip(self.replay, state["replay"], strict=True):
+            raise ValueError(
+                f"Inconsistent checkpoint counters {steps=}, updates={state['updates']}"
+            )
+        # Stage a fresh learner and RNG so a malformed late field cannot
+        # leave the live policy paired with a partially restored replay.
+        buffers = state["replay"]
+        if len(buffers) != len(self.replay):
+            raise ValueError(
+                f"Expected {len(self.replay)} replay buffers, got {len(buffers)}"
+            )
+        for dest, src in zip(self.replay, buffers, strict=True):
             if (
-                src.shape != dest.shape
+                not isinstance(src, torch.Tensor)
+                or src.shape != dest.shape
                 or src.dtype != dest.dtype
                 or not src.isfinite().all()
             ):
-                raise ValueError("Invalid checkpoint replay")
-            dest.copy_(src)
-        for key, component in self._components().items():
-            component.load_state_dict(state["components"][key])
-        self.steps, self.agent.updates = steps, state["updates"]
-        self.agent.rng.set_state(state["generator"])
-        self.env._np_generator.bit_generator.state = state["reset_rng"]
+                raise ValueError(
+                    f"Invalid checkpoint replay: expected finite {dest.shape} {dest.dtype}, got {getattr(src, 'shape', None)} {getattr(src, 'dtype', None)}"
+                )
+        bounds = self.env.action_space
+        agent = Learner(
+            self.c,
+            self.env.obs_dim,
+            torch.as_tensor(bounds.low, device=self.device),
+            torch.as_tensor(bounds.high, device=self.device),
+        )
+        for key, component in self._components(agent).items():
+            data = state["components"][key]
+            if key == "temperature" and set(data) == {"log_alpha"}:
+                data = {"base_alpha": data["log_alpha"]}
+            component.load_state_dict(data)
+        agent.updates = state["updates"]
+        agent.rng.set_state(state["generator"])
+        reset_rng = deepcopy(self.env._np_generator)
+        reset_rng.bit_generator.state = state["reset_rng"]
+        replay = [buf.to(self.device, copy=True) for buf in buffers]
+        self.env._np_generator.bit_generator.state = reset_rng.bit_generator.state
+        self.agent, self.replay, self.steps = agent, replay, steps
