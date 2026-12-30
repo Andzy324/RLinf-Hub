@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-[DexMimicGen](https://github.com/NVlabs/dexmimicgen) 的 `TwoArmThreading` 示范使用两台 Panda 机械臂。回放程序在原生 robosuite 1.5.1 和 RLinf 0.3.0 worker 中执行相同的 14 维动作，逐步核对仿真状态、奖励、结束标志和任务成功标志。本示例仅验证 Linux CPU 上的动作回放。未验证渲染、策略推理、强化学习训练、GPU 仿真、其他任务或其他平台。
+[DexMimicGen](https://github.com/NVlabs/dexmimicgen) 的 `TwoArmThreading` 示范使用两台 Panda 机械臂。回放程序在原生 robosuite 1.5.1 和 RLinf 0.3.0 worker 中执行相同的 14 维动作，逐步核对仿真状态、奖励、结束标志和任务成功标志。本示例仅在 Linux CPU 上验证动作回放，渲染、策略推理、强化学习训练、GPU 仿真、其他任务及其他平台均未验证。
 
 ## 安装
 
@@ -10,8 +10,10 @@
 
 虚拟环境的路径中应避开名为 `dexmimicgen` 或 `dexmimicgen_environments` 的目录。上游回放程序会重写这两类路径，导致 robosuite 找不到机器人网格文件。
 
+创建虚拟环境并安装依赖。临时目录可能位于容量有限的 `/tmp`，重启后文件可能丢失。若要保留环境、源码和数据集，请在第一行将 `DEXMIMICGEN_HOME` 设为持久目录的绝对路径，建议至少预留 5 GB。若目录创建失败，请先解决路径或空间问题再继续。
+
 ```bash
-export DEXMIMICGEN_HOME="$(mktemp -d)"
+DEXMIMICGEN_HOME="$(mktemp -d)" && export DEXMIMICGEN_HOME
 uv venv --seed --python 3.12 "$DEXMIMICGEN_HOME/venv"
 source "$DEXMIMICGEN_HOME/venv/bin/activate"
 uv pip install --torch-backend cpu rlinf==0.3.0 -r envs/dexmimicgen/requirements.txt pytest
@@ -36,7 +38,7 @@ export RAY_ADDRESS=local MUJOCO_GL=egl OMP_NUM_THREADS=1
 python -m dexmimicgen_hub.replay dataset="$DEXMIMICGEN_DATASET"
 ```
 
-以下是默认设置下 `demo_0` 输出的 JSON 摘要。动作编号从 1 开始。
+以下是默认设置下 `demo_0` 输出的 JSON 摘要。动作编号从 1 开始。`native_worker_max_abs` 应为 `0.0`，`native_recorded_max_abs` 可能随 OpenBLAS 内核变化。
 
 ```json
 {
@@ -57,17 +59,17 @@ python -m dexmimicgen_hub.replay dataset="$DEXMIMICGEN_DATASET"
 
 `native_recorded_max_abs` 表示原生仿真与示范记录在各动作执行前的状态分量最大绝对差。OpenBLAS 选择的计算内核会影响回放结果。使用默认内核时，`demo_0` 的 `native_recorded_peak` 出现在第 99 个动作执行前（已完成 98 个动作）。状态索引 61 对应三脚架绕 Y 轴的角速度，偏差为 0.141432 rad/s。
 
-回放程序始终检查 worker 和原生仿真的状态是否完全一致。开启 `check_recording=true` 后，只要原生仿真状态与示范记录不一致，回放就会停止。如果 CPU 和 OpenBLAS 支持 `Haswell` 内核，可用以下命令逐步核对示范记录。
+回放程序始终检查 worker 和原生仿真的状态是否完全一致。开启 `check_recording=true` 后，回放程序会在首次发现原生仿真状态与示范记录不一致时报错退出。如果 CPU 和 OpenBLAS 支持 `Haswell` 内核，可用以下命令逐步核对示范记录。
 
 ```bash
 OPENBLAS_CORETYPE=Haswell python -m dexmimicgen_hub.replay dataset="$DEXMIMICGEN_DATASET" check_recording=true
 ```
 
-在命令末尾加上 `demo=demo_1` 可核对第二段示范。在同一台机器上，`demo_0` 和 `demo_1` 的 377 个动作执行前的状态均与记录完全一致。
+在命令末尾加上 `demo=demo_1` 可核对第二段示范。开启 `OPENBLAS_CORETYPE=Haswell` 后，`demo_0` 和 `demo_1` 的 377 个动作执行前的状态均与记录完全一致。
 
 ## 验证与结果
 
-以下命令用 `env -u` 临时移除数据集变量，即使已下载数据集也会跳过公开示范回放。
+保持安装时的虚拟环境处于激活状态。离线测试覆盖输入校验、回放结果比对和 worker 资源清理。以下命令用 `env -u` 临时移除 `DEXMIMICGEN_DATASET`，即使已下载数据集也会跳过公开示范回放。
 
 ```bash
 PYTHONPATH="$PWD/envs/dexmimicgen" env -u DEXMIMICGEN_DATASET python -m pytest -q envs/dexmimicgen/tests

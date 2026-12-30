@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-Replay a recorded [DexMimicGen](https://github.com/NVlabs/dexmimicgen) `TwoArmThreading` episode with two Panda arms. The driver sends each 14-dimensional action to native robosuite 1.5.1 and to an RLinf 0.3.0 worker and compares their simulator states, rewards, done flags and task success. This example covers CPU replay on Linux only. Rendering, policy inference, RL training, GPU simulation, other tasks and other platforms are untested.
+Replay a recorded [DexMimicGen](https://github.com/NVlabs/dexmimicgen) `TwoArmThreading` episode with two Panda arms. The replay script sends each 14-dimensional action to native robosuite 1.5.1 and to an RLinf 0.3.0 worker and compares their simulator states, rewards, done flags and task success. This example covers CPU replay on Linux only. Rendering, policy inference, RL training, GPU simulation, other tasks and other platforms are untested.
 
 ## Install
 
@@ -10,14 +10,16 @@ Install Git, curl, uv and EGL libraries (`libegl1` on Debian or Ubuntu). Run the
 
 Keep the virtual environment outside directories named `dexmimicgen` or `dexmimicgen_environments`. The upstream replay code rewrites these path components and can break robosuite mesh paths.
 
+Create the virtual environment and install the dependencies. The temporary directory may use a small `/tmp` filesystem and may disappear after a reboot. To keep the environment, source and dataset, set `DEXMIMICGEN_HOME` on the first line to the absolute path of a persistent directory with at least 5 GB free. Stop if directory creation fails.
+
 ```bash
-export DEXMIMICGEN_HOME="$(mktemp -d)"
+DEXMIMICGEN_HOME="$(mktemp -d)" && export DEXMIMICGEN_HOME
 uv venv --seed --python 3.12 "$DEXMIMICGEN_HOME/venv"
 source "$DEXMIMICGEN_HOME/venv/bin/activate"
 uv pip install --torch-backend cpu rlinf==0.3.0 -r envs/dexmimicgen/requirements.txt pytest
 ```
 
-For replay, fetch the upstream simulator source and the 3.91 GB [TwoArmThreading dataset](https://huggingface.co/datasets/MimicGen/dexmimicgen_datasets). The checkout supplies the registered task, its meshes and the publisher’s state restoration helper.
+For replay, fetch the upstream simulator source and the 3.91 GB [TwoArmThreading dataset](https://huggingface.co/datasets/MimicGen/dexmimicgen_datasets). The checkout supplies the registered task, its meshes and the upstream state restoration helper.
 
 ```bash
 git clone https://github.com/NVlabs/dexmimicgen.git "$DEXMIMICGEN_HOME/source"
@@ -36,7 +38,7 @@ export RAY_ADDRESS=local MUJOCO_GL=egl OMP_NUM_THREADS=1
 python -m dexmimicgen_hub.replay dataset="$DEXMIMICGEN_DATASET"
 ```
 
-The default run printed this JSON summary for `demo_0`. Action numbers start at one.
+The default run printed this JSON summary for `demo_0`. Action numbers start at one. Expect `native_worker_max_abs=0.0`. The OpenBLAS kernel can affect `native_recorded_max_abs`.
 
 ```json
 {
@@ -55,19 +57,19 @@ The default run printed this JSON summary for `demo_0`. Action numbers start at 
 
 ### Check the recording exactly (optional)
 
-`native_recorded_max_abs` reports the largest absolute difference between native and recorded pre-action state components. The result depends on the OpenBLAS kernel. With default dispatch, `native_recorded_peak` for `demo_0` occurred before action 99 (after 98 actions) at index 61, the tripod’s angular velocity about the Y axis (0.141432 rad/s difference).
+`native_recorded_max_abs` reports the largest absolute difference between native and recorded pre-action state components. The result depends on the OpenBLAS kernel. With the default OpenBLAS kernel, `native_recorded_peak` for `demo_0` occurred before action 99 (after 98 actions) at index 61, the tripod’s angular velocity about the Y axis (0.141432 rad/s difference).
 
-Replay always checks worker and native states for exact equality. With `check_recording=true`, replay also stops at the first difference between the native state and the recording. Run this check if your CPU and OpenBLAS build support the `Haswell` kernel.
+Replay always checks worker and native states for exact equality. With `check_recording=true`, replay also exits with an error at the first difference between the native state and the recording. Run this check if your CPU and OpenBLAS build support the `Haswell` kernel.
 
 ```bash
 OPENBLAS_CORETYPE=Haswell python -m dexmimicgen_hub.replay dataset="$DEXMIMICGEN_DATASET" check_recording=true
 ```
 
-Add `demo=demo_1` to repeat the check on the second episode. On the same host, all 377 pre-action states across `demo_0` and `demo_1` matched the recordings exactly.
+Add `demo=demo_1` to repeat the check on the second episode. With `OPENBLAS_CORETYPE=Haswell`, all 377 pre-action states across `demo_0` and `demo_1` matched the recordings exactly.
 
 ## Verification and results
 
-The offline command uses `env -u` to skip the public episode even if the dataset is already available.
+Keep the virtual environment from Install active. The offline suite checks input validation, replay comparisons and worker cleanup. The command uses `env -u DEXMIMICGEN_DATASET` to skip the public episode even if the dataset is already available.
 
 ```bash
 PYTHONPATH="$PWD/envs/dexmimicgen" env -u DEXMIMICGEN_DATASET python -m pytest -q envs/dexmimicgen/tests
