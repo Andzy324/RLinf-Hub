@@ -45,7 +45,7 @@ python -m pytest -q algorithms/fastsac/tests
 FASTSAC_LIVE=1 python -m pytest -q algorithms/fastsac/tests
 ```
 
-离线测试通过 13 项，跳过两项实测。启用 `FASTSAC_LIVE` 后通过 14 项，仅跳过 CUDA 测试。使用 CPU 和随机种子 917 时，主进程与 worker 在两次运行后保存的 checkpoint 逐项一致。第 5 次和第 8 次更新后的熵温度分别为 0.099500 和 0.099197。
+在 Intel Xeon Platinum 8570 上，离线测试通过 30 项，跳过 CPU 和 CUDA 模拟器测试。启用 `FASTSAC_LIVE` 后通过 31 项，仅跳过 CUDA 测试。固定随机种子为 917 时，主进程与 worker 在两次运行后保存的 checkpoint 逐项一致。第 5 次和第 8 次更新后的熵温度分别为 0.099499 和 0.099195。
 
 ## CUDA 训练与恢复
 
@@ -72,7 +72,7 @@ python -m rlinf_fastsac.train backend=cuda worker=false resume="$out/hopper.pt" 
 FASTSAC_CUDA=1 python -m pytest -q algorithms/fastsac/tests -k cuda_restore
 ```
 
-CUDA 测试通过。两次运行分别累计更新 5 次和 8 次。CUDA 测试会先核对网络权重、优化器状态、回放数据和采样随机数生成器状态，再从新回合继续训练。
+在 NVIDIA RTX PRO 6000 Blackwell Server Edition 上，CUDA 恢复测试通过。两次运行分别累计更新 5 次和 8 次。CUDA 测试会先核对网络权重、优化器状态、回放数据和采样随机数生成器状态，再从新回合继续训练。
 
 ## Hopper 对照实验
 
@@ -90,7 +90,7 @@ PYTHONPATH="$PWD/algorithms/fastsac:$PWD/algorithms/fasttd3${PYTHONPATH:+:$PYTHO
 
 吞吐量计入环境交互、经验回放和参数更新，排除初始化、评估及 checkpoint 写入时间。每组实验更新 critic 3,094 次。FastSAC 每次更新 critic 时都更新 actor，FastTD3 每两次更新一次 actor。结果只适用于这两套 Hub 配置和当前训练预算，无法据此判断是否收敛。
 
-以下数据来自共享 CUDA 环境。硬件型号未公开，其他任务也可能影响计时。吞吐量仅描述本次运行，不适合跨机器比较。前三列数字是各训练种子收集到 100,000 条经验后的平均回报。均值和样本标准差按三个种子计算。吞吐量取三个独立运行速率的算术平均值。
+以下六组实验均使用 NVIDIA RTX PRO 6000 Blackwell Server Edition。共享环境中的并发任务可能影响计时。吞吐量仅描述本次运行，不适合跨机器比较。前三列数字是各训练种子收集到 100,000 条经验后的平均回报。均值和样本标准差按三个种子计算。吞吐量取三个独立运行速率的算术平均值。
 
 | 算法 | 917 | 918 | 919 | 均值 ± 标准差 | Transitions/s | Critic updates/s | Actor updates/s |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

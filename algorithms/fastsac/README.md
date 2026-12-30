@@ -45,7 +45,7 @@ python -m pytest -q algorithms/fastsac/tests
 FASTSAC_LIVE=1 python -m pytest -q algorithms/fastsac/tests
 ```
 
-The offline run passed 13 tests and skipped both live tests. With `FASTSAC_LIVE` enabled, 14 passed and the CUDA test was skipped. On CPU with seed 917, direct and worker checkpoints matched exactly after both runs. The final temperature was 0.099500 at update 5 and 0.099197 at update 8.
+On an Intel Xeon Platinum 8570, the offline run passed 30 tests and skipped the CPU and CUDA simulator tests. With `FASTSAC_LIVE` enabled, 31 passed and the CUDA test was skipped. With seed 917, direct and worker checkpoints matched exactly after both runs. The final temperature was 0.099499 at update 5 and 0.099195 at update 8.
 
 ## CUDA training and resume
 
@@ -72,7 +72,7 @@ python -m rlinf_fastsac.train backend=cuda worker=false resume="$out/hopper.pt" 
 FASTSAC_CUDA=1 python -m pytest -q algorithms/fastsac/tests -k cuda_restore
 ```
 
-The CUDA test passed. The two runs completed 5 and 8 cumulative updates. The CUDA test checks network weights, optimizer state, replay contents and the sampling generator before training continues in fresh episodes.
+The CUDA restore test passed on an NVIDIA RTX PRO 6000 Blackwell Server Edition. The two runs completed 5 and 8 cumulative updates. The CUDA test checks network weights, optimizer state, replay contents and the sampling generator before training continues in fresh episodes.
 
 ## Hopper comparison
 
@@ -90,7 +90,7 @@ Both recipes use seeds 917, 918 and 919, 32 parallel environments, batches of 25
 
 Throughput includes environment steps, replay and learning. It excludes setup, evaluation and checkpoint writes. Each run performs 3,094 critic updates. FastSAC updates the actor every time and FastTD3 every other time. These measurements compare the two Hub recipes on this workload. They do not establish convergence.
 
-The comparison ran on shared CUDA hardware. Hardware models are withheld and concurrent workloads can affect timing. Interpret the rates only within these runs. The first three numeric columns show mean episode return at 100,000 transitions for each training seed. We report the mean and sample standard deviation across seeds and average the three per-run rates for throughput.
+All six runs used the NVIDIA RTX PRO 6000 Blackwell Server Edition. Concurrent workloads on shared hardware can affect timing. Interpret the rates only within these runs. The first three numeric columns show mean episode return at 100,000 transitions for each training seed. We report the mean and sample standard deviation across seeds and average the three per-run rates for throughput.
 
 | Algorithm | 917 | 918 | 919 | Mean ± SD | Transitions/s | Critic updates/s | Actor updates/s |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
